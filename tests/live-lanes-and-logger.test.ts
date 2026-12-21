@@ -28,6 +28,7 @@ describe('live lane parsers and ShiftLogger', () => {
 
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-advisories-'));
     expect(loadAdvisories(emptyDir, 'demo', emptyDir)).toEqual([]);
+    expect(loadAdvisories(emptyDir, 'live', emptyDir)).toEqual([]);
   });
 
   it('parses GitHub issue JSON and detects needs-spec escalations', () => {
@@ -42,6 +43,7 @@ describe('live lane parsers and ShiftLogger', () => {
 
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-issues-'));
     expect(loadIssues(emptyDir, 'demo', emptyDir)).toEqual([]);
+    expect(loadIssues(emptyDir, 'live', emptyDir)).toEqual([]);
   });
 
   it('logs structured JSON, human messages, warnings, errors, and notifies subscribers', () => {
