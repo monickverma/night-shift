@@ -1,0 +1,31 @@
+{
+  "name": "night-shift",
+  "version": "1.0.0",
+  "description": "Autonomous 4-Lane Overnight Engineering Fleet powered by Future AGI Omega, Sonar Tirion, and SonarQube",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "nightshift": "tsx src/cli.ts",
+    "demo": "tsx src/cli.ts demo",
+    "pull-the-plug": "tsx src/cli.ts pull-the-plug",
+    "dashboard": "tsx src/cli.ts dashboard",
+    "report": "tsx src/cli.ts report",
+    "overnight": "tsx src/cli.ts overnight"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.9.0",
+    "@future-agi/omega-memory": "^1.9.0",
+    "@future-agi/omega-sdk": "^1.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^5.1.2"
+  }
+}

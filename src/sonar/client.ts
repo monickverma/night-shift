@@ -1,0 +1,254 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { QualityGateStatus, SonarMetricsSnapshot } from '../types.js';
+
+export interface SonarIssue {
+  readonly key: string;
+  readonly rule: string;
+  readonly severity: 'BLOCKER' | 'CRITICAL' | 'MAJOR' | 'MINOR' | 'INFO';
+  readonly type: 'BUG' | 'VULNERABILITY' | 'SECURITY_HOTSPOT' | 'CODE_SMELL';
+  readonly component: string;
+  readonly line: number;
+  readonly message: string;
+}
+
+export interface SonarQualityGateResult {
+  readonly status: QualityGateStatus;
+  readonly source: 'sonarcloud-api' | 'local-analyzer';
+  readonly projectKey: string;
+  readonly conditions: readonly {
+    readonly metricKey: string;
+    readonly status: string;
+    readonly actualValue: string;
+  }[];
+}
+
+export interface SonarClientConfig {
+  readonly hostUrl?: string;
+  readonly token?: string;
+  readonly projectKey?: string;
+  readonly organization?: string;
+}
+
+interface SonarApiIssuesResponse {
+  readonly issues?: readonly {
+    readonly key: string;
+    readonly rule: string;
+    readonly severity: SonarIssue['severity'];
+    readonly type: SonarIssue['type'];
+    readonly component: string;
+    readonly line?: number;
+    readonly message: string;
+  }[];
+}
+
+interface SonarApiGateResponse {
+  readonly projectStatus?: {
+    readonly status: QualityGateStatus;
+    readonly conditions?: readonly {
+      readonly metricKey: string;
+      readonly status: string;
+      readonly actualValue: string;
+    }[];
+  };
+}
+
+function buildAuthHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Basic ${Buffer.from(`${token}:`).toString('base64')}`,
+    Accept: 'application/json',
+  };
+}
+
+function collectSourceFiles(targetDir: string): string[] {
+  if (!fs.existsSync(targetDir)) {
+    return [];
+  }
+  const results: string[] = [];
+  const entries = fs.readdirSync(targetDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') {
+      continue;
+    }
+    const fullPath = path.join(targetDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectSourceFiles(fullPath));
+    } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') && !entry.name.endsWith('.d.ts')) {
+      results.push(fullPath);
+    }
+  }
+  return results;
+}
+
+function scanFileForStaticIssues(filePath: string, rootDir: string): SonarIssue[] {
+  const rel = path.relative(rootDir, filePath).replaceAll('\\', '/');
+  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+  const found: SonarIssue[] = [];
+
+  lines.forEach((line, idx) => {
+    const lineNo = idx + 1;
+    if (/\beval\s*\(/.test(line) || /\bnew\s+Function\s*\(/.test(line)) {
+      found.push({
+        key: `${rel}:${lineNo}:S1523`,
+        rule: 'typescript:S1523',
+        severity: 'CRITICAL',
+        type: 'SECURITY_HOTSPOT',
+        component: rel,
+        line: lineNo,
+        message: 'Dynamic code execution (eval/Function) creates an injection hotspot.',
+      });
+    }
+    if (/\bcreateHash\(\s*['"]md5['"]\s*\)/i.test(line)) {
+      found.push({
+        key: `${rel}:${lineNo}:S4790`,
+        rule: 'typescript:S4790',
+        severity: 'CRITICAL',
+        type: 'VULNERABILITY',
+        component: rel,
+        line: lineNo,
+        message: 'Weak cryptographic hash (MD5) detected; migrate to SHA-256 or scrypt.',
+      });
+    }
+    if (/==\s*[^=]/.test(line) && !/===/.test(line) && !/!==/.test(line)) {
+      found.push({
+        key: `${rel}:${lineNo}:S1440`,
+        rule: 'typescript:S1440',
+        severity: 'MAJOR',
+        type: 'CODE_SMELL',
+        component: rel,
+        line: lineNo,
+        message: 'Use strict equality (===) instead of loose equality (==).',
+      });
+    }
+    if (/TODO:|FIXME:/.test(line) && !line.includes('SONAR_IGNORE')) {
+      found.push({
+        key: `${rel}:${lineNo}:S1135`,
+        rule: 'typescript:S1135',
+        severity: 'MINOR',
+        type: 'CODE_SMELL',
+        component: rel,
+        line: lineNo,
+        message: 'Complete or track this TODO/FIXME comment before shipping.',
+      });
+    }
+  });
+
+  return found;
+}
+
+export function scanLocalSonarIssues(targetDir: string): SonarIssue[] {
+  const files = collectSourceFiles(path.resolve(targetDir));
+  const issues: SonarIssue[] = [];
+  for (const file of files) {
+    issues.push(...scanFileForStaticIssues(file, path.resolve(targetDir)));
+  }
+  return issues;
+}
+
+export function summarizeSonarMetrics(
+  issues: readonly SonarIssue[],
+  coveragePercent: number,
+): SonarMetricsSnapshot {
+  let bugs = 0;
+  let vulnerabilities = 0;
+  let securityHotspots = 0;
+  let codeSmells = 0;
+
+  for (const issue of issues) {
+    if (issue.type === 'BUG') bugs += 1;
+    else if (issue.type === 'VULNERABILITY') vulnerabilities += 1;
+    else if (issue.type === 'SECURITY_HOTSPOT') securityHotspots += 1;
+    else codeSmells += 1;
+  }
+
+  const hasBlockerOrCritical = issues.some(
+    (issue) => issue.severity === 'BLOCKER' || issue.severity === 'CRITICAL',
+  );
+  const qualityGate: QualityGateStatus =
+    hasBlockerOrCritical || bugs > 0 || vulnerabilities > 0 || coveragePercent < 80 ? 'ERROR' : 'OK';
+
+  return {
+    bugs,
+    vulnerabilities,
+    securityHotspots,
+    codeSmells,
+    coveragePercent,
+    qualityGate,
+  };
+}
+
+export class SonarClient {
+  private readonly hostUrl: string;
+  private readonly token: string;
+  private readonly projectKey: string;
+  private readonly organization: string;
+
+  constructor(config: SonarClientConfig = {}) {
+    this.hostUrl = (config.hostUrl ?? process.env.SONAR_HOST_URL ?? 'https://sonarcloud.io').replace(/\/$/, '');
+    this.token = config.token ?? process.env.SONAR_TOKEN ?? '';
+    this.projectKey = config.projectKey ?? process.env.SONAR_PROJECT_KEY ?? 'monickverma_night-shift';
+    this.organization = config.organization ?? process.env.SONAR_ORGANIZATION ?? 'monickverma';
+  }
+
+  hasLiveCredentials(): boolean {
+    return this.token.trim().length > 0;
+  }
+
+  async fetchIssues(targetDir?: string): Promise<SonarIssue[]> {
+    if (!this.hasLiveCredentials()) {
+      return targetDir ? scanLocalSonarIssues(targetDir) : [];
+    }
+    const url = new URL(`${this.hostUrl}/api/issues/search`);
+    url.searchParams.set('componentKeys', this.projectKey);
+    url.searchParams.set('organization', this.organization);
+    url.searchParams.set('resolved', 'false');
+    url.searchParams.set('ps', '50');
+
+    const response = await fetch(url, { headers: buildAuthHeaders(this.token) });
+    if (!response.ok) {
+      throw new Error(`SonarQube API issues request failed with HTTP ${response.status}`);
+    }
+    const payload = (await response.json()) as SonarApiIssuesResponse;
+    return (payload.issues ?? []).map((item) => ({
+      key: item.key,
+      rule: item.rule,
+      severity: item.severity,
+      type: item.type,
+      component: item.component,
+      line: item.line ?? 1,
+      message: item.message,
+    }));
+  }
+
+  async fetchQualityGate(targetDir?: string, coveragePercent = 85): Promise<SonarQualityGateResult> {
+    if (!this.hasLiveCredentials()) {
+      const localIssues = targetDir ? scanLocalSonarIssues(targetDir) : [];
+      const snapshot = summarizeSonarMetrics(localIssues, coveragePercent);
+      return {
+        status: snapshot.qualityGate,
+        source: 'local-analyzer',
+        projectKey: this.projectKey,
+        conditions: [
+          { metricKey: 'vulnerabilities', status: snapshot.vulnerabilities === 0 ? 'OK' : 'ERROR', actualValue: String(snapshot.vulnerabilities) },
+          { metricKey: 'security_hotspots', status: snapshot.securityHotspots === 0 ? 'OK' : 'ERROR', actualValue: String(snapshot.securityHotspots) },
+          { metricKey: 'coverage', status: coveragePercent >= 80 ? 'OK' : 'ERROR', actualValue: `${coveragePercent}%` },
+        ],
+      };
+    }
+
+    const url = new URL(`${this.hostUrl}/api/qualitygates/project_status`);
+    url.searchParams.set('projectKey', this.projectKey);
+
+    const response = await fetch(url, { headers: buildAuthHeaders(this.token) });
+    if (!response.ok) {
+      throw new Error(`SonarQube API quality gate request failed with HTTP ${response.status}`);
+    }
+    const payload = (await response.json()) as SonarApiGateResponse;
+    return {
+      status: payload.projectStatus?.status ?? 'ERROR',
+      source: 'sonarcloud-api',
+      projectKey: this.projectKey,
+      conditions: payload.projectStatus?.conditions ?? [],
+    };
+  }
+}

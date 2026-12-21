@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Night Shift — Fleet Control Plane</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to fleet matrix</a>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="pulse-dot" id="live-dot" aria-hidden="true"></span>
+        <div>
+          <p class="eyebrow">NIGHT SHIFT &bull; OMEGA + TIRION + SONARQUBE</p>
+          <h1>Autonomous 4-Lane Fleet Control Plane</h1>
+        </div>
+      </div>
+      <div class="header-controls">
+        <span id="mode-badge" class="badge badge-neutral">DEMO</span>
+        <span id="quality-gate-badge" class="badge badge-ok">SONAR GATE: OK</span>
+        <a class="btn btn-secondary" href="/report" target="_blank" rel="noopener noreferrer">Morning Briefing</a>
+        <button id="kill-switch-toggle" class="btn btn-danger" type="button" aria-pressed="false">Kill Switch: OFF</button>
+      </div>
+    </header>
+
+    <section class="telemetry-bar" aria-label="Shift telemetry">
+      <div class="metric">
+        <span class="metric-label">Shift ID</span>
+        <span class="metric-value mono" id="metric-shift">—</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Verified Draft PRs</span>
+        <span class="metric-value mono ok" id="metric-passed">0</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Needs Human</span>
+        <span class="metric-value mono warn" id="metric-human">0</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Hooks Blocked</span>
+        <span class="metric-value mono accent" id="metric-hooks">0</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Spend / Budget</span>
+        <span class="metric-value mono" id="metric-budget">$0.00 / $15.00</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Coverage Delta</span>
+        <span class="metric-value mono ok" id="metric-coverage">0% &rarr; 0%</span>
+      </div>
+    </section>
+
+    <main id="main-content" class="workspace">
+      <section class="panel panel-lanes" aria-labelledby="lanes-heading">
+        <div class="panel-head">
+          <h2 id="lanes-heading">4-Lane Overnight Matrix</h2>
+          <span class="mono-dim" id="checkpoint-pill">0 checkpoints</span>
+        </div>
+        <div id="lane-matrix" class="lane-grid"></div>
+      </section>
+
+      <aside class="inspector-column">
+        <section class="panel" aria-labelledby="loop-heading">
+          <div class="panel-head">
+            <h2 id="loop-heading">Brain + Hands Loop Inspector</h2>
+            <span class="mono-dim" id="inspector-task-id">Select a task</span>
+          </div>
+          <div id="loop-inspector" class="inspector-body">
+            <p class="empty-state">Select any task card from the 4-lane matrix to inspect its Plan &rarr; Execute &rarr; Guardrail &rarr; Verify loop and diff.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="hooks-heading">
+          <div class="panel-head">
+            <h2 id="hooks-heading">Guardrail Hook Interceptions</h2>
+            <span class="mono-dim">Pre-exec explanations</span>
+          </div>
+          <div id="hook-feed" class="feed-list"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="audit-heading">
+          <div class="panel-head">
+            <h2 id="audit-heading">Crash &amp; Checkpoint Audit</h2>
+            <span class="mono-dim" id="resume-badge">0 skipped on resume</span>
+          </div>
+          <div id="checkpoint-feed" class="feed-list"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

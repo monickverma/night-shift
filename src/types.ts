@@ -1,0 +1,109 @@
+export type LaneId =
+  | 'sonar-remediation'
+  | 'flaky-coverage'
+  | 'dep-cve-upgrade'
+  | 'issue-to-pr';
+
+export type TaskStatus =
+  | 'queued'
+  | 'running'
+  | 'verifying'
+  | 'passed'
+  | 'blocked_hook'
+  | 'needs_human'
+  | 'skipped'
+  | 'failed';
+
+export type QualityGateStatus = 'OK' | 'WARN' | 'ERROR';
+
+export interface BrainHandsLoopEntry {
+  readonly iteration: number;
+  readonly phase: 'plan' | 'execute' | 'guardrail' | 'verify' | 'retry' | 'admit';
+  readonly summary: string;
+  readonly timestamp: string;
+  readonly detail?: string;
+}
+
+export interface HookInterception {
+  readonly id: string;
+  readonly timestamp: string;
+  readonly lane: LaneId;
+  readonly taskId: string;
+  readonly ruleId: string;
+  readonly command: string;
+  readonly reason: string;
+  readonly suggestion: string;
+  readonly selfCorrected: boolean;
+  readonly recoveryAction?: string;
+}
+
+export interface SonarMetricsSnapshot {
+  readonly bugs: number;
+  readonly vulnerabilities: number;
+  readonly securityHotspots: number;
+  readonly codeSmells: number;
+  readonly coveragePercent: number;
+  readonly qualityGate: QualityGateStatus;
+}
+
+export interface LaneTaskResult {
+  readonly taskId: string;
+  readonly lane: LaneId;
+  readonly title: string;
+  readonly status: TaskStatus;
+  readonly branch?: string;
+  readonly worktreePath?: string;
+  readonly prUrl?: string;
+  readonly prDraft: boolean;
+  readonly iterations: number;
+  readonly durationMs: number;
+  readonly estimatedCostUsd: number;
+  readonly summary: string;
+  readonly failureReason?: string;
+  readonly humanActionRequired?: string;
+  readonly diffPreview?: string;
+  readonly testsPassed: boolean;
+  readonly qualityGate: QualityGateStatus;
+  readonly loopTrace: readonly BrainHandsLoopEntry[];
+  readonly subagentSessionId?: string;
+  readonly hookInterceptions: readonly HookInterception[];
+}
+
+export interface CrashRecoveryEvent {
+  readonly timestamp: string;
+  readonly kind: 'checkpoint_saved' | 'process_killed' | 'resumed_from_disk' | 'step_skipped';
+  readonly superstep: number;
+  readonly stepId: string;
+  readonly detail: string;
+}
+
+export interface ShiftState {
+  readonly shiftId: string;
+  readonly mode: 'live' | 'demo';
+  readonly startedAt: string;
+  readonly updatedAt: string;
+  readonly endedAt?: string;
+  readonly status: 'running' | 'completed' | 'crashed' | 'halted_kill_switch' | 'failed';
+  readonly currentStep?: string;
+  readonly completedSteps: readonly string[];
+  readonly skippedOnResumeSteps: readonly string[];
+  readonly tasks: readonly LaneTaskResult[];
+  readonly hookInterceptions: readonly HookInterception[];
+  readonly crashRecoveryEvents: readonly CrashRecoveryEvent[];
+  readonly sonarBefore: SonarMetricsSnapshot;
+  readonly sonarAfter: SonarMetricsSnapshot;
+  readonly totalCostUsd: number;
+  readonly budgetUsd: number;
+  readonly estimatedDevHoursSaved: number;
+  readonly killSwitchActive: boolean;
+}
+
+export interface ShiftLogEntry {
+  readonly timestamp: string;
+  readonly level: 'INFO' | 'WARN' | 'ERROR' | 'HOOK' | 'CHECKPOINT';
+  readonly event: string;
+  readonly lane?: LaneId;
+  readonly taskId?: string;
+  readonly message: string;
+  readonly data?: Record<string, unknown>;
+}

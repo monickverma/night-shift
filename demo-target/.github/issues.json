@@ -1,0 +1,16 @@
+[
+  {
+    "number": 101,
+    "title": "Bug: calculateDiscount accepts negative or >100 discountPercent",
+    "body": "Passing negative discountPercent inflates customer totals instead of throwing RangeError. Requires failing unit test first, then minimal fix.",
+    "labels": ["night-shift", "bug"],
+    "requiresProductDecision": false
+  },
+  {
+    "number": 102,
+    "title": "Refactor: migrate billing ledger to multi-currency FX settlement",
+    "body": "Support EUR, JPY, and INR settlement with daily FX rates. Rounding policy and tax jurisdiction behavior TBD.",
+    "labels": ["night-shift", "needs-spec"],
+    "requiresProductDecision": true
+  }
+]

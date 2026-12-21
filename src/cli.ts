@@ -1,0 +1,192 @@
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { loadConfig } from './config.js';
+import { startDashboardServer } from './dashboard/server.js';
+import { isKillSwitchActive } from './hooks/guardrails.js';
+import { ShiftLogger } from './logging/shift-logger.js';
+import { generateMorningBriefing } from './report/morning-briefing.js';
+import {
+  loadPersistedShift,
+  resumeNightShift,
+  runNightShift,
+} from './workflows/orchestrator.js';
+
+function getArgValue(args: readonly string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx === -1 || idx + 1 >= args.length) {
+    return undefined;
+  }
+  return args[idx + 1];
+}
+
+async function runPullThePlugCommand(): Promise<void> {
+  const config = loadConfig();
+  const shiftId = `shift-plug-${Date.now().toString(36)}`;
+  const checkpointDir = path.resolve(process.cwd(), config.authority.checkpointDir);
+  const tsxCli = path.resolve(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
+
+  console.log(`\n[PULL-THE-PLUG] 1/3 Launching child Night Shift worker (${shiftId}) with mid-shift SIGKILL after lane-flaky...`);
+  const firstRun = spawnSync(
+    process.execPath,
+    [tsxCli, 'src/cli.ts', 'run', '--demo', '--shift-id', shiftId, '--crash-after-step', 'lane-flaky'],
+    {
+      cwd: process.cwd(),
+      stdio: 'inherit',
+    },
+  );
+
+  if (firstRun.status !== 137) {
+    throw new Error(`Expected simulated SIGKILL exit code 137, got ${String(firstRun.status)}`);
+  }
+
+  const crashedBundle = loadPersistedShift(checkpointDir, shiftId);
+  if (!crashedBundle?.latestCheckpoint) {
+    throw new Error('Checkpoint missing after simulated SIGKILL!');
+  }
+
+  console.log(
+    `\n[PULL-THE-PLUG] 2/3 Process terminated (exit 137). Disk checkpoint verified: completed=[${crashedBundle.latestCheckpoint.completedNodeIds.join(', ')}].`,
+  );
+  console.log('[PULL-THE-PLUG] 3/3 Resuming in a fresh process from Omega disk checkpoint...');
+
+  const resumed = await resumeNightShift(shiftId, { mode: 'demo' });
+  const briefing = generateMorningBriefing(resumed.state);
+
+  const sonarRuns = resumed.executedStepCounts['lane-sonar'] ?? 0;
+  const flakyRuns = resumed.executedStepCounts['lane-flaky'] ?? 0;
+  if (sonarRuns !== 1 || flakyRuns !== 1) {
+    throw new Error(
+      `Duplicate execution detected after resume! lane-sonar=${sonarRuns}, lane-flaky=${flakyRuns}`,
+    );
+  }
+
+  console.log('\n[PULL-THE-PLUG] PASS: Zero repeated finished work verified!');
+  console.log(`  - lane-sonar executions : ${sonarRuns} (skipped on resume)`);
+  console.log(`  - lane-flaky executions : ${flakyRuns} (skipped on resume)`);
+  console.log(`  - lane-deps executions  : ${resumed.executedStepCounts['lane-deps'] ?? 0}`);
+  console.log(`  - lane-issues executions: ${resumed.executedStepCounts['lane-issues'] ?? 0}`);
+  console.log(`  - Morning Briefing HTML : ${briefing.htmlPath}`);
+}
+
+async function runOvernightLoop(args: readonly string[]): Promise<void> {
+  const config = loadConfig();
+  const durationHours = Number(getArgValue(args, '--duration-hours') ?? '6.25');
+  const intervalMinutes = Number(getArgValue(args, '--interval-minutes') ?? '15');
+  const mode = args.includes('--live') ? 'live' : 'demo';
+  const endAtMs = Date.now() + durationHours * 3_600_000;
+  const logger = new ShiftLogger(path.resolve(process.cwd(), config.reporting.logFile));
+
+  logger.info(
+    'overnight_schedule_start',
+    `Starting unattended Night Shift run for ${durationHours}h (cycle every ${intervalMinutes}m, mode=${mode})`,
+  );
+
+  let cycle = 0;
+  while (Date.now() < endAtMs) {
+    if (isKillSwitchActive(config.authority.killSwitchPath)) {
+      logger.warn('overnight_halted', 'Kill switch active — stopping overnight loop gracefully.');
+      break;
+    }
+    cycle += 1;
+    const shiftId = `shift-overnight-c${cycle}-${Date.now().toString(36)}`;
+    logger.info('overnight_cycle_start', `Starting overnight cycle #${cycle} (${shiftId})`);
+    const bundle = await runNightShift({ shiftId, mode });
+    generateMorningBriefing(bundle.state);
+    logger.info('overnight_cycle_done', `Completed cycle #${cycle}; remaining=${Math.max(0, Math.round((endAtMs - Date.now()) / 60000))}m`);
+
+    const waitMs = Math.min(intervalMinutes * 60_000, Math.max(0, endAtMs - Date.now()));
+    if (waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+
+  logger.info('overnight_schedule_complete', `Completed unattended Night Shift run across ${cycle} cycle(s).`);
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const cmd = args[0] ?? 'help';
+  const config = loadConfig();
+
+  switch (cmd) {
+    case 'run': {
+      const mode = args.includes('--demo') ? 'demo' : 'live';
+      const bundle = await runNightShift({
+        mode,
+        shiftId: getArgValue(args, '--shift-id'),
+        targetDir: getArgValue(args, '--target'),
+        crashAfterStep: getArgValue(args, '--crash-after-step'),
+      });
+      const briefing = generateMorningBriefing(bundle.state);
+      console.log(`Shift ${bundle.shiftId} finished (${bundle.state.status}). Briefing: ${briefing.htmlPath}`);
+      break;
+    }
+    case 'demo': {
+      const bundle = await runNightShift({ mode: 'demo' });
+      const briefing = generateMorningBriefing(bundle.state);
+      console.log(`\nDemo shift ${bundle.shiftId} completed!`);
+      console.log(`  - Verified Draft PRs : ${bundle.state.tasks.filter((t) => t.status === 'passed').length}`);
+      console.log(`  - Escalated/Refused  : ${bundle.state.tasks.filter((t) => t.status === 'needs_human' || t.status === 'skipped').length}`);
+      console.log(`  - Hooks Blocked      : ${bundle.state.hookInterceptions.length}`);
+      console.log(`  - Sonar Quality Gate : ${bundle.state.sonarAfter.qualityGate}`);
+      console.log(`  - Morning Briefing   : ${briefing.htmlPath}`);
+      break;
+    }
+    case 'resume': {
+      const mode = args.includes('--live') ? 'live' : 'demo';
+      const bundle = await resumeNightShift(getArgValue(args, '--shift-id'), { mode });
+      const briefing = generateMorningBriefing(bundle.state);
+      console.log(`Resumed shift ${bundle.shiftId} cleanly. Briefing: ${briefing.htmlPath}`);
+      break;
+    }
+    case 'pull-the-plug':
+    case 'simulate-crash': {
+      await runPullThePlugCommand();
+      break;
+    }
+    case 'overnight': {
+      await runOvernightLoop(args);
+      break;
+    }
+    case 'report': {
+      const persisted = loadPersistedShift(config.authority.checkpointDir, getArgValue(args, '--shift-id'));
+      if (!persisted) {
+        throw new Error('No shift state found. Run `npm run demo` first.');
+      }
+      const briefing = generateMorningBriefing(persisted.state);
+      console.log(`Generated Morning Briefing:\n  HTML: ${briefing.htmlPath}\n  MD  : ${briefing.mdPath}\n  JSON: ${briefing.jsonPath}`);
+      break;
+    }
+    case 'status': {
+      const persisted = loadPersistedShift(config.authority.checkpointDir, getArgValue(args, '--shift-id'));
+      if (!persisted) {
+        console.log('No Night Shift checkpoints recorded yet.');
+        return;
+      }
+      console.log(JSON.stringify({
+        shiftId: persisted.shiftId,
+        status: persisted.state.status,
+        completedSteps: persisted.state.completedSteps,
+        skippedOnResumeSteps: persisted.state.skippedOnResumeSteps,
+        tasks: persisted.state.tasks.map((t) => ({ id: t.taskId, lane: t.lane, status: t.status })),
+        qualityGate: persisted.state.sonarAfter.qualityGate,
+      }, null, 2));
+      break;
+    }
+    case 'dashboard': {
+      const port = Number(getArgValue(args, '--port') ?? config.dashboard.port);
+      const handle = await startDashboardServer({ port, host: config.dashboard.host });
+      console.log(`Night Shift Columbia Fleet Dashboard running at ${handle.url}`);
+      console.log(`Morning Briefing URL: ${handle.url}/report`);
+      break;
+    }
+    default: {
+      console.log('Usage: nightshift <run|demo|resume|pull-the-plug|overnight|status|report|dashboard>');
+    }
+  }
+}
+
+main().catch((err: unknown) => {
+  console.error('[nightshift] Error:', err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

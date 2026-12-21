@@ -1,0 +1,19 @@
+[
+  {
+    "packageName": "undici",
+    "currentVersion": "6.19.2",
+    "targetVersion": "6.21.1",
+    "cve": "GHSA-c76h-2ccp-4975",
+    "severity": "HIGH",
+    "breakingMajor": false
+  },
+  {
+    "packageName": "express",
+    "currentVersion": "4.19.2",
+    "targetVersion": "5.1.0",
+    "cve": "GHSA-rv95-896h-c2vc",
+    "severity": "HIGH",
+    "breakingMajor": true,
+    "failureTrace": "TypeError: router.param(fn) & wildcard '*' path syntax removed in Express 5; 3 integration routes failed after 2 automated retries."
+  }
+]

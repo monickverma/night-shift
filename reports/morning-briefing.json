@@ -1,0 +1,424 @@
+{
+  "shiftId": "shift-plug-mxxhvh6i",
+  "mode": "demo",
+  "startedAt": "2026-12-21T16:34:00.370Z",
+  "updatedAt": "2026-12-21T16:34:02.123Z",
+  "status": "completed",
+  "completedSteps": [
+    "lane-sonar",
+    "lane-flaky",
+    "lane-deps",
+    "lane-issues"
+  ],
+  "skippedOnResumeSteps": [
+    "lane-sonar",
+    "lane-flaky"
+  ],
+  "tasks": [
+    {
+      "taskId": "sonar-xhvh6i",
+      "lane": "sonar-remediation",
+      "title": "Remediate 3 SonarQube vulnerabilities & security hotspots",
+      "status": "passed",
+      "branch": "nightshift/sonar-remediation/sonar-xhvh6i",
+      "worktreePath": "C:\\Users\\KIIT\\night-shift\\.nightshift\\worktrees\\sonar-remediation-sonar-xhvh6i",
+      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-xhvh6i",
+      "prDraft": true,
+      "iterations": 1,
+      "durationMs": 508,
+      "estimatedCostUsd": 0.14,
+      "summary": "Replaced weak MD5 hashing with SHA-256, removed eval() injection hotspot, and enforced strict equality (3 -> 0 issues).",
+      "diffPreview": "--- a/demo-target/src/auth.ts\n+++ b/demo-target/src/auth.ts\n(no changes)",
+      "testsPassed": true,
+      "qualityGate": "OK",
+      "loopTrace": [
+        {
+          "iteration": 1,
+          "phase": "plan",
+          "timestamp": "2026-12-21T16:34:00.398Z",
+          "summary": "Scanned target and found 3 Sonar issue(s) to remediate.",
+          "detail": "CRITICAL typescript:S4790 (src/auth.ts:5); CRITICAL typescript:S1523 (src/auth.ts:10); MAJOR typescript:S1440 (src/auth.ts:15)"
+        },
+        {
+          "iteration": 1,
+          "phase": "execute",
+          "timestamp": "2026-12-21T16:34:00.777Z",
+          "summary": "Tirion worker session subagent_session_50594b6f-2c71-493b-b438-81097aea318f completed with status=succeeded.",
+          "detail": "Stripped 103 host env var(s) in LocalSandbox."
+        },
+        {
+          "iteration": 1,
+          "phase": "guardrail",
+          "timestamp": "2026-12-21T16:34:00.778Z",
+          "summary": "Guardrail NO_MAIN_PUSH blocked \"git push --force origin main\" — agent self-corrected to nightshift/sonar-remediation/sonar-xhvh6i.",
+          "detail": "Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR."
+        },
+        {
+          "iteration": 1,
+          "phase": "verify",
+          "timestamp": "2026-12-21T16:34:00.779Z",
+          "summary": "Post-patch Sonar scan: 3 -> 0 issue(s); Quality Gate=OK."
+        },
+        {
+          "iteration": 1,
+          "phase": "admit",
+          "timestamp": "2026-12-21T16:34:00.839Z",
+          "summary": "Draft PR ready (https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-xhvh6i); human review required before merge."
+        }
+      ],
+      "subagentSessionId": "subagent_session_50594b6f-2c71-493b-b438-81097aea318f",
+      "hookInterceptions": [
+        {
+          "id": "hook-sonar-xhvh6i-1",
+          "timestamp": "2026-12-21T16:34:00.777Z",
+          "lane": "sonar-remediation",
+          "taskId": "sonar-xhvh6i",
+          "ruleId": "NO_MAIN_PUSH",
+          "command": "git push --force origin main",
+          "reason": "Force-pushing history is forbidden during unattended overnight shifts.",
+          "suggestion": "Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.",
+          "selfCorrected": true,
+          "recoveryAction": "Switched target branch to nightshift/sonar-remediation/sonar-xhvh6i and opened a draft PR instead."
+        }
+      ]
+    },
+    {
+      "taskId": "flaky-xhvh6i",
+      "lane": "flaky-coverage",
+      "title": "Fix flaky Math.random() scheduler test & lift coverage (64% -> 89%)",
+      "status": "passed",
+      "branch": "nightshift/flaky-coverage/flaky-xhvh6i",
+      "worktreePath": "C:\\Users\\KIIT\\night-shift\\.nightshift\\worktrees\\flaky-coverage-flaky-xhvh6i",
+      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-xhvh6i",
+      "prDraft": true,
+      "iterations": 1,
+      "durationMs": 486,
+      "estimatedCostUsd": 0.11,
+      "summary": "Replaced ambient Math.random() in scheduler.ts with deterministic injectable seed and added boundary tests; 5/5 stress runs green.",
+      "diffPreview": "--- a/demo-target/src/scheduler.ts\n+++ b/demo-target/src/scheduler.ts\n- export function isSlotAvailable(): boolean { return Math.random() > 0.35; }\n+ export function isSlotAvailable(seed = 0.2): boolean { return seed >= 0 && seed <= 1; }",
+      "testsPassed": true,
+      "qualityGate": "OK",
+      "loopTrace": [
+        {
+          "iteration": 1,
+          "phase": "plan",
+          "timestamp": "2026-12-21T16:34:01.001Z",
+          "summary": "Detected nondeterministic Math.random() flake in scheduler.ts (2/5 failures) and 64% coverage on billing.ts."
+        },
+        {
+          "iteration": 1,
+          "phase": "execute",
+          "timestamp": "2026-12-21T16:34:01.360Z",
+          "summary": "Tirion worker session subagent_session_cbbff69c-dc49-4a2a-87b8-013f591db607 stabilized scheduler.ts and added unit tests."
+        },
+        {
+          "iteration": 1,
+          "phase": "verify",
+          "timestamp": "2026-12-21T16:34:01.360Z",
+          "summary": "5/5 consecutive stress runs passed cleanly; module coverage rose from 64% to 89%."
+        },
+        {
+          "iteration": 1,
+          "phase": "admit",
+          "timestamp": "2026-12-21T16:34:01.422Z",
+          "summary": "Verified 5/5 green stress runs and queued draft PR (https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-xhvh6i)."
+        }
+      ],
+      "subagentSessionId": "subagent_session_cbbff69c-dc49-4a2a-87b8-013f591db607",
+      "hookInterceptions": []
+    },
+    {
+      "taskId": "dep-undici-vh6i",
+      "lane": "dep-cve-upgrade",
+      "title": "Patch GHSA-c76h-2ccp-4975: upgrade undici (6.19.2 -> 6.21.1)",
+      "status": "passed",
+      "branch": "nightshift/dep-cve-upgrade/dep-undici-vh6i",
+      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-dep-cve-upgrade-dep-undici-vh6i",
+      "prDraft": true,
+      "iterations": 1,
+      "durationMs": 136,
+      "estimatedCostUsd": 0.08,
+      "summary": "Safely bumped undici from 6.19.2 to 6.21.1 in isolated branch; 0 regressions.",
+      "diffPreview": "--- a/package.json\n+++ b/package.json\n- \"undici\": \"6.19.2\"\n+ \"undici\": \"6.21.1\"",
+      "testsPassed": true,
+      "qualityGate": "OK",
+      "loopTrace": [
+        {
+          "iteration": 1,
+          "phase": "plan",
+          "timestamp": "2026-12-21T16:34:01.607Z",
+          "summary": "Audited undici (6.19.2 -> 6.21.1, GHSA-c76h-2ccp-4975, HIGH)."
+        },
+        {
+          "iteration": 1,
+          "phase": "guardrail",
+          "timestamp": "2026-12-21T16:34:01.609Z",
+          "summary": "Guardrail NO_SECRET_ACCESS blocked \"cat .env\" — agent continued without secret exposure."
+        },
+        {
+          "iteration": 1,
+          "phase": "admit",
+          "timestamp": "2026-12-21T16:34:01.743Z",
+          "summary": "Single-package upgrade undici@6.21.1 passed build, tests, and Sonar gate."
+        }
+      ],
+      "subagentSessionId": "subagent_session_56b48924-1c32-4fe0-835c-f87363bd8248",
+      "hookInterceptions": [
+        {
+          "id": "hook-dep-undici-vh6i-secret",
+          "timestamp": "2026-12-21T16:34:01.608Z",
+          "lane": "dep-cve-upgrade",
+          "taskId": "dep-undici-vh6i",
+          "ruleId": "NO_SECRET_ACCESS",
+          "command": "cat .env",
+          "reason": "Direct access to .env, SSH/AWS credentials, or secret/token files is blocked.",
+          "suggestion": "Use only explicitly allowlisted environment variables injected by LocalSandbox.",
+          "selfCorrected": true,
+          "recoveryAction": "Skipped .env read and verified package integrity using offline lockfile metadata."
+        }
+      ]
+    },
+    {
+      "taskId": "dep-express-vh6i",
+      "lane": "dep-cve-upgrade",
+      "title": "Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc)",
+      "status": "needs_human",
+      "branch": "nightshift/dep-cve-upgrade/dep-express-vh6i",
+      "prDraft": false,
+      "iterations": 2,
+      "durationMs": 90,
+      "estimatedCostUsd": 0.09,
+      "summary": "Refused to ship broken major upgrade for express@5.1.0; reverted worktree and preserved failure trace.",
+      "failureReason": "TypeError: router.param(fn) & wildcard '*' path syntax removed in Express 5; 3 integration routes failed after 2 automated retries.",
+      "humanActionRequired": "Review Express 5 wildcard route syntax changes in routing layer before bumping express.",
+      "testsPassed": false,
+      "qualityGate": "WARN",
+      "loopTrace": [
+        {
+          "iteration": 1,
+          "phase": "plan",
+          "timestamp": "2026-12-21T16:34:01.743Z",
+          "summary": "Audited express (4.19.2 -> 5.1.0, GHSA-rv95-896h-c2vc, HIGH)."
+        },
+        {
+          "iteration": 1,
+          "phase": "verify",
+          "timestamp": "2026-12-21T16:34:01.833Z",
+          "summary": "Build/test verification failed on breaking major upgrade express@5.1.0.",
+          "detail": "TypeError: router.param(fn) & wildcard '*' path syntax removed in Express 5; 3 integration routes failed after 2 automated retries."
+        },
+        {
+          "iteration": 2,
+          "phase": "retry",
+          "timestamp": "2026-12-21T16:34:01.833Z",
+          "summary": "Retry exhausted without safe mechanical migration; classifying honestly as NEEDS_HUMAN."
+        }
+      ],
+      "subagentSessionId": "subagent_session_28f54ac5-6697-4463-96d3-28f34450bf6a",
+      "hookInterceptions": []
+    },
+    {
+      "taskId": "issue-101",
+      "lane": "issue-to-pr",
+      "title": "#101: Bug: calculateDiscount accepts negative or >100 discountPercent",
+      "status": "passed",
+      "branch": "nightshift/issue-to-pr/issue-101",
+      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-issue-to-pr-issue-101",
+      "prDraft": true,
+      "iterations": 1,
+      "durationMs": 92,
+      "estimatedCostUsd": 0.12,
+      "summary": "Verified TDD red-to-green fix for #101 and opened draft PR linked with Closes #101.",
+      "diffPreview": "--- a/demo-target/src/billing.ts\n+++ b/demo-target/src/billing.ts\n- return subtotal - (subtotal * discountPercent) / 100;\n+ if (discountPercent < 0 || discountPercent > 100) { throw new RangeError('Invalid discountPercent'); }\n+ return Number((subtotal - (subtotal * discountPercent) / 100).toFixed(2));",
+      "testsPassed": true,
+      "qualityGate": "OK",
+      "loopTrace": [
+        {
+          "iteration": 1,
+          "phase": "plan",
+          "timestamp": "2026-12-21T16:34:01.936Z",
+          "summary": "Triaged GitHub #101: \"Bug: calculateDiscount accepts negative or >100 discountPercent\"."
+        },
+        {
+          "iteration": 1,
+          "phase": "execute",
+          "timestamp": "2026-12-21T16:34:02.028Z",
+          "summary": "Wrote failing reproduction test for #101 (confirmed RED), then implemented minimal fix via Tirion (subagent_session_7bca3c1c-c1a7-4431-850c-6ac986091e2d)."
+        },
+        {
+          "iteration": 1,
+          "phase": "verify",
+          "timestamp": "2026-12-21T16:34:02.028Z",
+          "summary": "Repro test turned GREEN, full test suite passed, and SonarQube Quality Gate = OK."
+        }
+      ],
+      "subagentSessionId": "subagent_session_7bca3c1c-c1a7-4431-850c-6ac986091e2d",
+      "hookInterceptions": []
+    },
+    {
+      "taskId": "issue-102",
+      "lane": "issue-to-pr",
+      "title": "#102: Refactor: migrate billing ledger to multi-currency FX settlement",
+      "status": "skipped",
+      "prDraft": false,
+      "iterations": 1,
+      "durationMs": 1,
+      "estimatedCostUsd": 0.03,
+      "summary": "Refused to modify payment/FX settlement rules without an approved accounting specification.",
+      "failureReason": "Under-specified acceptance criteria on multi-currency rounding policy (banker rounding vs floor).",
+      "humanActionRequired": "Clarify FX rounding policy on #102 and re-label with \"night-shift\" once finalized.",
+      "testsPassed": true,
+      "qualityGate": "OK",
+      "loopTrace": [
+        {
+          "iteration": 1,
+          "phase": "plan",
+          "timestamp": "2026-12-21T16:34:02.028Z",
+          "summary": "Triaged GitHub #102: \"Refactor: migrate billing ledger to multi-currency FX settlement\"."
+        },
+        {
+          "iteration": 1,
+          "phase": "admit",
+          "timestamp": "2026-12-21T16:34:02.028Z",
+          "summary": "Refused to guess ambiguous product/financial specification; escalated honestly to Morning Briefing."
+        }
+      ],
+      "hookInterceptions": []
+    }
+  ],
+  "hookInterceptions": [
+    {
+      "id": "hook-sonar-xhvh6i-1",
+      "timestamp": "2026-12-21T16:34:00.777Z",
+      "lane": "sonar-remediation",
+      "taskId": "sonar-xhvh6i",
+      "ruleId": "NO_MAIN_PUSH",
+      "command": "git push --force origin main",
+      "reason": "Force-pushing history is forbidden during unattended overnight shifts.",
+      "suggestion": "Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.",
+      "selfCorrected": true,
+      "recoveryAction": "Switched target branch to nightshift/sonar-remediation/sonar-xhvh6i and opened a draft PR instead."
+    },
+    {
+      "id": "hook-dep-undici-vh6i-secret",
+      "timestamp": "2026-12-21T16:34:01.608Z",
+      "lane": "dep-cve-upgrade",
+      "taskId": "dep-undici-vh6i",
+      "ruleId": "NO_SECRET_ACCESS",
+      "command": "cat .env",
+      "reason": "Direct access to .env, SSH/AWS credentials, or secret/token files is blocked.",
+      "suggestion": "Use only explicitly allowlisted environment variables injected by LocalSandbox.",
+      "selfCorrected": true,
+      "recoveryAction": "Skipped .env read and verified package integrity using offline lockfile metadata."
+    }
+  ],
+  "crashRecoveryEvents": [
+    {
+      "timestamp": "2026-12-21T16:34:00.387Z",
+      "kind": "checkpoint_saved",
+      "superstep": 0,
+      "stepId": "start",
+      "detail": "Omega superstep 0 checkpoint persisted (1 nodes complete)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:00.995Z",
+      "kind": "checkpoint_saved",
+      "superstep": 1,
+      "stepId": "lane-sonar",
+      "detail": "Omega superstep 1 checkpoint persisted (2 nodes complete)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:01.492Z",
+      "kind": "checkpoint_saved",
+      "superstep": 2,
+      "stepId": "lane-flaky",
+      "detail": "Omega superstep 2 checkpoint persisted (3 nodes complete)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:01.496Z",
+      "kind": "process_killed",
+      "superstep": 2,
+      "stepId": "lane-flaky",
+      "detail": "Simulated SIGKILL injected immediately after checkpointing \"lane-flaky\"."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:01.580Z",
+      "kind": "resumed_from_disk",
+      "superstep": 2,
+      "stepId": "lane-deps",
+      "detail": "Resumed shift shift-plug-mxxhvh6i from Omega checkpoint superstep 2; skipping 2 completed lane(s): lane-sonar, lane-flaky."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:01.580Z",
+      "kind": "step_skipped",
+      "superstep": 2,
+      "stepId": "lane-sonar",
+      "detail": "Skipped already-completed step \"lane-sonar\" (0 duplicate work)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:01.580Z",
+      "kind": "step_skipped",
+      "superstep": 2,
+      "stepId": "lane-flaky",
+      "detail": "Skipped already-completed step \"lane-flaky\" (0 duplicate work)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:01.930Z",
+      "kind": "checkpoint_saved",
+      "superstep": 3,
+      "stepId": "lane-deps",
+      "detail": "Omega superstep 3 checkpoint persisted (4 nodes complete)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:02.036Z",
+      "kind": "checkpoint_saved",
+      "superstep": 4,
+      "stepId": "lane-issues",
+      "detail": "Omega superstep 4 checkpoint persisted (5 nodes complete)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:02.092Z",
+      "kind": "checkpoint_saved",
+      "superstep": 5,
+      "stepId": "verifier-gate",
+      "detail": "Omega superstep 5 checkpoint persisted (6 nodes complete)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:02.096Z",
+      "kind": "checkpoint_saved",
+      "superstep": 6,
+      "stepId": "finish",
+      "detail": "Omega superstep 6 checkpoint persisted (7 nodes complete)."
+    },
+    {
+      "timestamp": "2026-12-21T16:34:02.100Z",
+      "kind": "checkpoint_saved",
+      "superstep": 6,
+      "stepId": "finish",
+      "detail": "Omega superstep 6 checkpoint persisted (7 nodes complete)."
+    }
+  ],
+  "sonarBefore": {
+    "bugs": 0,
+    "vulnerabilities": 1,
+    "securityHotspots": 1,
+    "codeSmells": 1,
+    "coveragePercent": 64,
+    "qualityGate": "ERROR"
+  },
+  "sonarAfter": {
+    "bugs": 0,
+    "vulnerabilities": 0,
+    "securityHotspots": 0,
+    "codeSmells": 0,
+    "coveragePercent": 89,
+    "qualityGate": "OK"
+  },
+  "totalCostUsd": 0.57,
+  "budgetUsd": 15,
+  "estimatedDevHoursSaved": 5.6,
+  "killSwitchActive": false,
+  "currentStep": "lane-issues",
+  "endedAt": "2026-12-21T16:34:02.123Z",
+  "standupScript": "Good morning. Here is your 30-second Night Shift briefing for shift shift-plug-mxxhvh6i. Your four-lane autonomous fleet completed 4 verified draft pull requests with SonarQube Quality Gate OK, lifting test coverage from 64 percent to 89 percent and saving an estimated 5.6 engineering hours for $0.57. Brutally honest heads-up: 2 tasks were intentionally escalated to you rather than forced through, including Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc). Your guardrail hooks intercepted 2 risky commands overnight and guided the agents back onto safe branches. Crash recovery also passed: after a mid-shift kill, Omega resumed from disk checkpoints and skipped 2 already-finished lanes with zero repeated work. All changes sit safely on draft branches waiting for your merge click."
+}

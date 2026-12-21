@@ -1,0 +1,200 @@
+(function () {
+  const LANES = [
+    { id: 'sonar-remediation', label: 'Lane 1 · Sonar Debt & Security' },
+    { id: 'flaky-coverage', label: 'Lane 2 · Flaky Tests & Coverage' },
+    { id: 'dep-cve-upgrade', label: 'Lane 3 · Deps & CVE Upgrades' },
+    { id: 'issue-to-pr', label: 'Lane 4 · GitHub Issues -> Draft PR' },
+  ];
+
+  let latestState = null;
+  let selectedTaskId = null;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function statusBadgeClass(status) {
+    if (status === 'passed') return 'badge badge-ok';
+    if (status === 'needs_human' || status === 'skipped' || status === 'blocked_hook') return 'badge badge-warn';
+    if (status === 'failed') return 'badge badge-danger';
+    return 'badge badge-neutral';
+  }
+
+  function renderHeaderAndTelemetry(state) {
+    document.getElementById('mode-badge').textContent = String(state.mode || 'demo').toUpperCase();
+    const gateEl = document.getElementById('quality-gate-badge');
+    const gate = state.sonarAfter?.qualityGate || 'OK';
+    gateEl.textContent = `SONAR GATE: ${gate}`;
+    gateEl.className = gate === 'OK' ? 'badge badge-ok' : 'badge badge-danger';
+
+    const ksBtn = document.getElementById('kill-switch-toggle');
+    const active = Boolean(state.killSwitchActive);
+    ksBtn.textContent = active ? 'Kill Switch: ACTIVE' : 'Kill Switch: OFF';
+    ksBtn.setAttribute('aria-pressed', String(active));
+    ksBtn.classList.toggle('active', active);
+
+    const passed = (state.tasks || []).filter((t) => t.status === 'passed').length;
+    const human = (state.tasks || []).filter((t) => t.status === 'needs_human' || t.status === 'skipped').length;
+    document.getElementById('metric-shift').textContent = state.shiftId || 'idle';
+    document.getElementById('metric-passed').textContent = String(passed);
+    document.getElementById('metric-human').textContent = String(human);
+    document.getElementById('metric-hooks').textContent = String((state.hookInterceptions || []).length);
+    document.getElementById('metric-budget').textContent =
+      `$${Number(state.totalCostUsd || 0).toFixed(2)} / $${Number(state.budgetUsd || 15).toFixed(2)}`;
+    document.getElementById('metric-coverage').textContent =
+      `${state.sonarBefore?.coveragePercent ?? 0}% -> ${state.sonarAfter?.coveragePercent ?? 0}%`;
+    document.getElementById('checkpoint-pill').textContent =
+      `${(state.crashRecoveryEvents || []).length} checkpoint events`;
+    document.getElementById('resume-badge').textContent =
+      `${(state.skippedOnResumeSteps || []).length} skipped on resume`;
+  }
+
+  function renderInspector(task) {
+    const container = document.getElementById('loop-inspector');
+    const idLabel = document.getElementById('inspector-task-id');
+    container.replaceChildren();
+
+    if (!task) {
+      idLabel.textContent = 'Select a task';
+      container.appendChild(
+        el('p', 'empty-state', 'Select any task card from the 4-lane matrix to inspect its Brain+Hands loop and verified diff.'),
+      );
+      return;
+    }
+
+    idLabel.textContent = task.taskId;
+    const head = el('div', 'feed-item');
+    head.appendChild(el('div', 'task-title', task.title));
+    head.appendChild(el('p', 'task-summary', task.summary));
+    if (task.failureReason) {
+      head.appendChild(el('p', 'task-summary danger', `Stopped because: ${task.failureReason}`));
+    }
+    if (task.humanActionRequired) {
+      head.appendChild(el('p', 'task-summary warn', `Human action: ${task.humanActionRequired}`));
+    }
+    container.appendChild(head);
+
+    for (const step of task.loopTrace || []) {
+      const item = el('div', 'feed-item');
+      item.appendChild(el('div', 'mono-dim', `[iter ${step.iteration}] ${String(step.phase).toUpperCase()}`));
+      item.appendChild(el('div', '', step.summary));
+      if (step.detail) {
+        item.appendChild(el('div', 'mono-dim', step.detail));
+      }
+      container.appendChild(item);
+    }
+
+    if (task.diffPreview) {
+      container.appendChild(el('pre', 'code-block', task.diffPreview));
+    }
+  }
+
+  function renderLanes(state) {
+    const root = document.getElementById('lane-matrix');
+    root.replaceChildren();
+    const tasks = state.tasks || [];
+    if (!selectedTaskId && tasks.length > 0) {
+      selectedTaskId = tasks[0].taskId;
+    }
+
+    for (const lane of LANES) {
+      const section = el('div', 'lane-section');
+      const laneTasks = tasks.filter((t) => t.lane === lane.id);
+      const row = el('div', 'lane-title-row');
+      row.appendChild(el('span', 'lane-name', lane.label));
+      row.appendChild(el('span', 'mono-dim', `${laneTasks.length} task(s)`));
+      section.appendChild(row);
+
+      if (laneTasks.length === 0) {
+        section.appendChild(el('p', 'empty-state', 'Run `npm run demo` to populate this lane.'));
+      } else {
+        for (const task of laneTasks) {
+          const btn = el('button', `task-btn${task.taskId === selectedTaskId ? ' selected' : ''}`);
+          btn.type = 'button';
+          const top = el('div', 'task-top');
+          top.appendChild(el('span', 'task-title', task.title));
+          top.appendChild(el('span', statusBadgeClass(task.status), task.status.replace('_', ' ')));
+          btn.appendChild(top);
+          btn.appendChild(el('p', 'task-summary', task.summary));
+          btn.addEventListener('click', () => {
+            selectedTaskId = task.taskId;
+            renderLanes(latestState);
+            renderInspector(task);
+          });
+          section.appendChild(btn);
+        }
+      }
+      root.appendChild(section);
+    }
+
+    const activeTask = tasks.find((t) => t.taskId === selectedTaskId) || null;
+    renderInspector(activeTask);
+  }
+
+  function renderHooks(state) {
+    const feed = document.getElementById('hook-feed');
+    feed.replaceChildren();
+    const hooks = state.hookInterceptions || [];
+    if (hooks.length === 0) {
+      feed.appendChild(el('p', 'empty-state', 'No dangerous commands intercepted yet.'));
+      return;
+    }
+    for (const hook of hooks) {
+      const card = el('div', 'feed-item');
+      card.appendChild(el('div', 'mono accent', `${hook.ruleId} · ${hook.lane}`));
+      card.appendChild(el('pre', 'code-block', hook.command));
+      card.appendChild(el('p', 'task-summary', hook.reason));
+      card.appendChild(el('p', 'mono-dim', hook.recoveryAction || hook.suggestion));
+      feed.appendChild(card);
+    }
+  }
+
+  function renderCheckpoints(state) {
+    const feed = document.getElementById('checkpoint-feed');
+    feed.replaceChildren();
+    const events = (state.crashRecoveryEvents || []).slice(-10).reverse();
+    if (events.length === 0) {
+      feed.appendChild(el('p', 'empty-state', 'No Omega checkpoints recorded yet.'));
+      return;
+    }
+    for (const ev of events) {
+      const card = el('div', 'feed-item');
+      card.appendChild(el('div', 'mono-dim', `${ev.timestamp.slice(11, 19)} UTC · S${ev.superstep} · ${ev.kind}`));
+      card.appendChild(el('div', '', ev.detail));
+      feed.appendChild(card);
+    }
+  }
+
+  function renderAll(state) {
+    latestState = state;
+    renderHeaderAndTelemetry(state);
+    renderLanes(state);
+    renderHooks(state);
+    renderCheckpoints(state);
+  }
+
+  document.getElementById('kill-switch-toggle').addEventListener('click', async () => {
+    const res = await fetch('/api/kill-switch', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.state) renderAll(data.state);
+    }
+  });
+
+  fetch('/api/state')
+    .then((res) => res.json())
+    .then((state) => renderAll(state))
+    .catch(() => {});
+
+  const stream = new EventSource('/api/events');
+  stream.addEventListener('state', (event) => {
+    try {
+      renderAll(JSON.parse(event.data));
+    } catch {
+      // Ignore malformed SSE frame
+    }
+  });
+})();
