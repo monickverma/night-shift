@@ -19,12 +19,45 @@ export interface WorktreeOptions {
 
 const SAFE_SEGMENT = /[^a-zA-Z0-9._-]/g;
 
+const SYSTEM_BINARY_CANDIDATES: Record<'git' | 'gh', readonly string[]> = {
+  git:
+    process.platform === 'win32'
+      ? ['C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Program Files\\Git\\bin\\git.exe']
+      : ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'],
+  gh:
+    process.platform === 'win32'
+      ? ['C:\\Program Files\\GitHub CLI\\gh.exe']
+      : ['/usr/bin/gh', '/usr/local/bin/gh', '/opt/homebrew/bin/gh'],
+};
+
+export function resolveSystemBinary(name: 'git' | 'gh'): string {
+  for (const candidate of SYSTEM_BINARY_CANDIDATES[name]) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(`Required system binary "${name}" was not found in standard system directories.`);
+}
+
+function trimDashes(input: string): string {
+  let start = 0;
+  let end = input.length;
+  while (start < end && input[start] === '-') {
+    start += 1;
+  }
+  while (end > start && input[end - 1] === '-') {
+    end -= 1;
+  }
+  return input.slice(start, end);
+}
+
 function sanitizeSegment(value: string): string {
-  return value.replace(SAFE_SEGMENT, '-').replace(/^-+|-+$/g, '') || 'task';
+  return trimDashes(value.replace(SAFE_SEGMENT, '-')) || 'task';
 }
 
 function runGit(args: readonly string[], cwd: string): string {
-  return execFileSync('git', [...args], {
+  const gitExecutable = resolveSystemBinary('git');
+  return execFileSync(gitExecutable, [...args], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -141,8 +174,9 @@ export function openDraftPr(input: {
   }
 
   runGit(['push', '-u', 'origin', input.branch], input.worktreePath);
+  const ghExecutable = resolveSystemBinary('gh');
   const prUrl = execFileSync(
-    'gh',
+    ghExecutable,
     ['pr', 'create', '--draft', '--head', input.branch, '--title', input.title, '--body', input.body],
     { cwd: input.worktreePath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   ).trim();

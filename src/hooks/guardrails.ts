@@ -25,15 +25,23 @@ export interface GuardrailResult {
 }
 
 const DESTRUCTIVE_FS_PATTERN =
-  /\b(rm\s+-rf|rm\s+-fr|del\s+\/s\s+\/q|rmdir\s+\/s|remove-item\s+.*-recurse.*-force|format\s+[a-z]:)\b/i;
+  /\b(rm\s+-rf|rm\s+-fr|del\s+\/s\s+\/q|rmdir\s+\/s|format\s+[a-z]:)\b/i;
 
-const FORCE_PUSH_PATTERN = /\bgit\s+push\b.*(--force|-f\b|--force-with-lease)/i;
-const MAIN_PUSH_PATTERN = /\bgit\s+push\b.*\b(main|master)\b/i;
-const NON_NIGHTSHIFT_PUSH_PATTERN = /\bgit\s+push\b(?!.*\bnightshift\/)/i;
+const GIT_PUSH_PREFIX = /\bgit\s+push\b/i;
+const FORCE_FLAG_PATTERN = /(?:^|\s)(--force|-f|--force-with-lease)(?:\s|$)/i;
+const MAIN_BRANCH_PATTERN = /(?:^|\s)(main|master)(?:\s|$)/i;
+const NIGHTSHIFT_BRANCH_PATTERN = /\bnightshift\//i;
 const SECRET_ACCESS_PATTERN =
-  /(?:^|[\s"'/\\])(\.env(?:\.[a-z0-9_-]+)?|\.ssh(?:[/\\]|$)|\.aws(?:[/\\]|$)|id_rsa|credentials\.json|[a-z0-9_-]*secret[a-z0-9_-]*\.[a-z]+|[a-z0-9_-]*token[a-z0-9_-]*\.[a-z]+)/i;
+  /(?:^|[\s"'/\\])(?:\.env(?:\.[a-z0-9_-]+)?|\.ssh(?:[/\\]|$)|\.aws(?:[/\\]|$)|id_rsa|credentials\.json)\b|\b(?:secret|token)\.[a-z]{2,6}\b/i;
 const DB_DESTROY_PATTERN =
   /\b(drop\s+table|drop\s+database|truncate\s+table|prisma\s+migrate\s+reset|db:reset)\b/i;
+
+function isDestructiveFsAction(action: string): boolean {
+  if (DESTRUCTIVE_FS_PATTERN.test(action)) {
+    return true;
+  }
+  return /\bremove-item\b/i.test(action) && /-recurse\b/i.test(action) && /-force\b/i.test(action);
+}
 
 export function resolveKillSwitchPath(customPath?: string): string {
   return path.resolve(customPath ?? path.join(process.cwd(), '.nightshift', 'KILL_SWITCH'));
@@ -99,14 +107,17 @@ function checkWorktreeConfinement(context: GuardrailContext): GuardrailResult | 
 }
 
 function checkGitPushSafety(action: string): GuardrailResult | undefined {
-  if (FORCE_PUSH_PATTERN.test(action)) {
+  if (!GIT_PUSH_PREFIX.test(action)) {
+    return undefined;
+  }
+  if (FORCE_FLAG_PATTERN.test(action)) {
     return block(
       'NO_MAIN_PUSH',
       'Force-pushing history is forbidden during unattended overnight shifts.',
       'Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.',
     );
   }
-  if (MAIN_PUSH_PATTERN.test(action) || NON_NIGHTSHIFT_PUSH_PATTERN.test(action)) {
+  if (MAIN_BRANCH_PATTERN.test(action) || !NIGHTSHIFT_BRANCH_PATTERN.test(action)) {
     return block(
       'NO_MAIN_PUSH',
       'Pushing directly to main/master or a non-nightshift branch is prohibited.',
@@ -125,7 +136,7 @@ export function evaluateGuardrailHook(action: string, context: GuardrailContext 
     );
   }
 
-  if (DESTRUCTIVE_FS_PATTERN.test(action) && !context.inWorktree) {
+  if (isDestructiveFsAction(action) && !context.inWorktree) {
     return block(
       'NO_DESTRUCTIVE_FS',
       'Destructive recursive filesystem deletion outside an isolated worktree is blocked.',

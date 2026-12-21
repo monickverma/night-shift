@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BrainHandsLoopEntry, LaneTaskResult } from '../../types.js';
 import { runTirionInSandbox } from '../../sandbox/tirion-worker.js';
-import { openDraftPr } from '../../sandbox/worktree.js';
+import { openDraftPr, resolveSystemBinary } from '../../sandbox/worktree.js';
 import type { LaneRunContext } from './sonar-remediation.js';
 
 export interface GitHubIssueItem {
@@ -20,8 +20,9 @@ function nowIso(): string {
 
 function loadLiveGitHubIssues(repoRoot: string): GitHubIssueItem[] {
   try {
+    const ghExecutable = resolveSystemBinary('gh');
     const raw = execFileSync(
-      'gh',
+      ghExecutable,
       ['issue', 'list', '--label', 'night-shift', '--state', 'open', '--json', 'number,title,body,labels'],
       { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
