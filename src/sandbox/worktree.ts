@@ -173,6 +173,21 @@ export function openDraftPr(input: {
     };
   }
 
+  const statusOut = runGit(['status', '--porcelain'], input.worktreePath);
+  if (statusOut.length > 0) {
+    runGit(['add', '-A'], input.worktreePath);
+    runGit(['commit', '-m', input.title], input.worktreePath);
+  }
+
+  const aheadCount = Number(runGit(['rev-list', '--count', 'origin/main..HEAD'], input.worktreePath) || '0');
+  if (aheadCount === 0) {
+    return {
+      created: false,
+      prUrl: '',
+      command: 'no-op (worktree already matches main)',
+    };
+  }
+
   runGit(['push', '-u', 'origin', input.branch], input.worktreePath);
   const ghExecutable = resolveSystemBinary('gh');
   const prUrl = execFileSync(

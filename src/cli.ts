@@ -94,9 +94,19 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
     cycle += 1;
     const shiftId = `shift-overnight-c${cycle}-${Date.now().toString(36)}`;
     logger.info('overnight_cycle_start', `Starting overnight cycle #${cycle} (${shiftId})`);
-    const bundle = await runNightShift({ shiftId, mode });
-    generateMorningBriefing(bundle.state);
-    logger.info('overnight_cycle_done', `Completed cycle #${cycle}; remaining=${Math.max(0, Math.round((endAtMs - Date.now()) / 60000))}m`);
+    try {
+      const bundle = await runNightShift({ shiftId, mode });
+      generateMorningBriefing(bundle.state);
+      logger.info(
+        'overnight_cycle_done',
+        `Completed cycle #${cycle}; remaining=${Math.max(0, Math.round((endAtMs - Date.now()) / 60000))}m`,
+      );
+    } catch (err) {
+      logger.error(
+        'overnight_cycle_error',
+        `Cycle #${cycle} encountered a recoverable error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
 
     const waitMs = Math.min(intervalMinutes * 60_000, Math.max(0, endAtMs - Date.now()));
     if (waitMs > 0) {
