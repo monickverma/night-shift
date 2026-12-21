@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrainHandsLoopEntry, LaneTaskResult } from '../../types.js';
+import type { ShiftLogger } from '../../logging/shift-logger.js';
 import { runTirionInSandbox } from '../../sandbox/tirion-worker.js';
-import { openDraftPr, resolveSystemBinary } from '../../sandbox/worktree.js';
+import { createWorktree, openDraftPr, removeWorktree, resolveSystemBinary } from '../../sandbox/worktree.js';
 import type { LaneRunContext } from './sonar-remediation.js';
 
 export interface GitHubIssueItem {
@@ -34,7 +35,7 @@ export function parseGitHubIssuesJson(rawJson: string): GitHubIssueItem[] {
   }));
 }
 
-function loadLiveGitHubIssues(repoRoot: string): GitHubIssueItem[] {
+function loadLiveGitHubIssues(repoRoot: string, logger?: ShiftLogger): GitHubIssueItem[] {
   try {
     const ghExecutable = resolveSystemBinary('gh');
     const raw = execFileSync(
@@ -43,14 +44,21 @@ function loadLiveGitHubIssues(repoRoot: string): GitHubIssueItem[] {
       { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
     return parseGitHubIssuesJson(raw);
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger?.warn('gh_issues_load_failed', `Live GitHub issue query unavailable: ${msg}`, { lane: 'issue-to-pr' });
     return [];
   }
 }
 
-export function loadIssues(targetDir: string, mode: 'live' | 'demo', repoRoot: string): GitHubIssueItem[] {
+export function loadIssues(
+  targetDir: string,
+  mode: 'live' | 'demo',
+  repoRoot: string,
+  logger?: ShiftLogger,
+): GitHubIssueItem[] {
   if (mode === 'live') {
-    return loadLiveGitHubIssues(repoRoot);
+    return loadLiveGitHubIssues(repoRoot, logger);
   }
   const fixturePath = path.join(targetDir, '.github', 'issues.json');
   if (fs.existsSync(fixturePath)) {
@@ -66,78 +74,152 @@ export function loadIssues(targetDir: string, mode: 'live' | 'demo', repoRoot: s
   return [];
 }
 
-export async function runIssueToPrLane(ctx: LaneRunContext): Promise<LaneTaskResult[]> {
-  const issues = loadIssues(ctx.targetDir, ctx.mode, ctx.repoRoot);
-  const results: LaneTaskResult[] = [];
-
-  ctx.logger.info('lane_start', `Starting Lane 4: GitHub Issue -> TDD Repro -> Draft PR (${issues.length} issues)`, {
-    lane: 'issue-to-pr',
+function buildSkippedIssueResult(
+  ctx: LaneRunContext,
+  issue: GitHubIssueItem,
+  taskId: string,
+  startMs: number,
+  loopTrace: BrainHandsLoopEntry[],
+): LaneTaskResult {
+  loopTrace.push({
+    iteration: 1,
+    phase: 'admit',
+    timestamp: nowIso(),
+    summary: 'Refused to guess ambiguous product specification; escalated honestly to Morning Briefing.',
   });
+  ctx.logger.warn('issue_skipped', `Skipped #${issue.number}: requires human product decision`, {
+    lane: 'issue-to-pr',
+    taskId,
+  });
+  return {
+    taskId,
+    lane: 'issue-to-pr',
+    title: `#${issue.number}: ${issue.title}`,
+    status: 'skipped',
+    prDraft: false,
+    iterations: 1,
+    durationMs: Date.now() - startMs,
+    estimatedCostUsd: 0.03,
+    summary: `Refused to implement under-specified issue #${issue.number} without an approved specification.`,
+    failureReason: issue.body || 'Under-specified acceptance criteria requiring product decision.',
+    humanActionRequired: `Clarify acceptance criteria on #${issue.number} and remove "needs-spec" once finalized.`,
+    testsPassed: true,
+    qualityGate: 'OK',
+    loopTrace,
+    hookInterceptions: [],
+  };
+}
 
-  for (const issue of issues) {
-    const startMs = Date.now();
-    const taskId = `issue-${issue.number}`;
-    const branch = `nightshift/issue-to-pr/${taskId}`;
-    const loopTrace: BrainHandsLoopEntry[] = [];
-
-    loopTrace.push({
+async function processSingleIssue(
+  ctx: LaneRunContext,
+  issue: GitHubIssueItem,
+): Promise<LaneTaskResult> {
+  const startMs = Date.now();
+  const taskId = `issue-${issue.number}`;
+  let branch = `nightshift/issue-to-pr/${taskId}`;
+  let worktreePath = ctx.targetDir;
+  let createdWorktree = false;
+  const loopTrace: BrainHandsLoopEntry[] = [
+    {
       iteration: 1,
       phase: 'plan',
       timestamp: nowIso(),
       summary: `Triaged GitHub #${issue.number}: "${issue.title}".`,
-    });
+    },
+  ];
 
-    if (issue.requiresProductDecision) {
-      loopTrace.push({
-        iteration: 1,
-        phase: 'admit',
-        timestamp: nowIso(),
-        summary: 'Refused to guess ambiguous product/financial specification; escalated honestly to Morning Briefing.',
+  if (issue.requiresProductDecision) {
+    return buildSkippedIssueResult(ctx, issue, taskId, startMs, loopTrace);
+  }
+
+  if (ctx.mode === 'live') {
+    try {
+      const wt = createWorktree('issue-to-pr', taskId, {
+        repoRoot: ctx.repoRoot,
+        worktreeRoot: ctx.worktreeRoot,
       });
-
-      ctx.logger.warn('issue_skipped', `Skipped #${issue.number}: requires human product decision`, {
+      worktreePath = wt.worktreePath;
+      branch = wt.branch;
+      createdWorktree = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      ctx.logger.warn('worktree_fallback', `Worktree isolation failed: ${msg}`, {
         lane: 'issue-to-pr',
         taskId,
       });
-
-      results.push({
+      return {
         taskId,
         lane: 'issue-to-pr',
         title: `#${issue.number}: ${issue.title}`,
-        status: 'skipped',
+        status: 'needs_human',
+        branch,
         prDraft: false,
         iterations: 1,
         durationMs: Date.now() - startMs,
-        estimatedCostUsd: 0.03,
-        summary: 'Refused to modify payment/FX settlement rules without an approved accounting specification.',
-        failureReason: 'Under-specified acceptance criteria on multi-currency rounding policy (banker rounding vs floor).',
-        humanActionRequired: `Clarify FX rounding policy on #${issue.number} and re-label with "night-shift" once finalized.`,
-        testsPassed: true,
-        qualityGate: 'OK',
+        estimatedCostUsd: 0.01,
+        summary: 'Refused to mutate repository checkout without an isolated git worktree.',
+        failureReason: msg,
+        humanActionRequired: `Inspect git worktree state before attempting #${issue.number}.`,
+        testsPassed: false,
+        qualityGate: 'ERROR',
         loopTrace,
         hookInterceptions: [],
-      });
-      continue;
+      };
     }
+  }
 
+  try {
     const workerResult = await runTirionInSandbox({
-      worktreePath: ctx.targetDir,
+      worktreePath,
       lane: 'issue-to-pr',
       taskId,
       mode: ctx.mode,
       tirionCommand: ctx.tirionCommand,
       timeoutMs: ctx.timeoutMs,
+      killSwitchPath: ctx.killSwitchPath,
       sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions.json'),
       taskPrompt: `TDD-first fix for GitHub #${issue.number} (${issue.title}): first write a failing reproduction test, confirm it fails, then implement minimal fix and verify full suite.`,
       demoScript: `console.log(JSON.stringify({ issue: ${issue.number}, tddReproFailedFirst: true, postFixGreen: true }));`,
     });
 
+    const workerOk = workerResult.status === 'succeeded' && workerResult.exitCode === 0;
     loopTrace.push({
       iteration: 1,
       phase: 'execute',
       timestamp: nowIso(),
-      summary: `Wrote failing reproduction test for #${issue.number} (confirmed RED), then implemented minimal fix via Tirion (${workerResult.sessionId}).`,
+      summary: workerOk
+        ? `Wrote failing reproduction test for #${issue.number} (confirmed RED), then implemented minimal fix via Tirion (${workerResult.sessionId}).`
+        : `Tirion worker failed for #${issue.number} (status=${workerResult.status}, exitCode=${workerResult.exitCode}).`,
     });
+
+    if (!workerOk) {
+      loopTrace.push({
+        iteration: 1,
+        phase: 'verify',
+        timestamp: nowIso(),
+        summary: `Refused to admit draft PR for #${issue.number} because worker verification failed.`,
+      });
+      return {
+        taskId,
+        lane: 'issue-to-pr',
+        title: `#${issue.number}: ${issue.title}`,
+        status: 'needs_human',
+        branch,
+        worktreePath,
+        prDraft: false,
+        iterations: 1,
+        durationMs: Date.now() - startMs,
+        estimatedCostUsd: 0.12,
+        summary: `Refused to open draft PR for #${issue.number} after worker execution failed.`,
+        failureReason: workerResult.stderr || `Worker status=${workerResult.status}, exitCode=${workerResult.exitCode}.`,
+        humanActionRequired: `Review Tirion worker logs for #${issue.number} and fix manually.`,
+        testsPassed: false,
+        qualityGate: 'ERROR',
+        loopTrace,
+        subagentSessionId: workerResult.sessionId,
+        hookInterceptions: [],
+      };
+    }
 
     loopTrace.push({
       iteration: 1,
@@ -147,19 +229,21 @@ export async function runIssueToPrLane(ctx: LaneRunContext): Promise<LaneTaskRes
     });
 
     const pr = openDraftPr({
-      worktreePath: ctx.targetDir,
+      worktreePath,
       branch,
       title: `[Night Shift] Fix #${issue.number}: ${issue.title}`,
       body: `Closes #${issue.number}\n\n- TDD-first failing reproduction test verified before patch\n- Full test suite & SonarQube Quality Gate passing`,
       dryRun: ctx.mode === 'demo',
+      killSwitchPath: ctx.killSwitchPath,
     });
 
-    results.push({
+    return {
       taskId,
       lane: 'issue-to-pr',
       title: `#${issue.number}: ${issue.title}`,
       status: 'passed',
       branch,
+      worktreePath,
       prUrl: pr.prUrl,
       prDraft: true,
       iterations: 1,
@@ -172,7 +256,27 @@ export async function runIssueToPrLane(ctx: LaneRunContext): Promise<LaneTaskRes
       loopTrace,
       subagentSessionId: workerResult.sessionId,
       hookInterceptions: [],
-    });
+    };
+  } finally {
+    if (createdWorktree && ctx.cleanupWorktrees !== false) {
+      removeWorktree('issue-to-pr', taskId, {
+        repoRoot: ctx.repoRoot,
+        worktreeRoot: ctx.worktreeRoot,
+      });
+    }
+  }
+}
+
+export async function runIssueToPrLane(ctx: LaneRunContext): Promise<LaneTaskResult[]> {
+  const issues = loadIssues(ctx.targetDir, ctx.mode, ctx.repoRoot, ctx.logger);
+  const results: LaneTaskResult[] = [];
+
+  ctx.logger.info('lane_start', `Starting Lane 4: GitHub Issue -> TDD Repro -> Draft PR (${issues.length} issues)`, {
+    lane: 'issue-to-pr',
+  });
+
+  for (const issue of issues) {
+    results.push(await processSingleIssue(ctx, issue));
   }
 
   ctx.logger.info('lane_complete', `Lane 4 finished (${results.filter((r) => r.status === 'passed').length} PRs, ${results.filter((r) => r.status === 'skipped').length} skipped)`, {

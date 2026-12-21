@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -24,6 +25,7 @@ export interface TirionWorkerOptions {
   readonly sessionStorePath?: string;
   readonly allowlistEnvs?: readonly string[];
   readonly demoScript?: string;
+  readonly killSwitchPath?: string;
 }
 
 export interface TirionWorkerResult {
@@ -67,12 +69,15 @@ export function buildSanitizedEnv(
 ): { readonly env: Record<string, string>; readonly strippedKeys: string[] } {
   const safeEnv: Record<string, string> = {};
   const strippedKeys: string[] = [];
+  const isWin = process.platform === 'win32';
+  const normalizedAllowlist = new Set(isWin ? allowlist.map((k) => k.toUpperCase()) : allowlist);
 
   for (const [key, value] of Object.entries(process.env)) {
     if (typeof value !== 'string') {
       continue;
     }
-    if (!stripParentSecrets || allowlist.includes(key)) {
+    const lookupKey = isWin ? key.toUpperCase() : key;
+    if (!stripParentSecrets || normalizedAllowlist.has(lookupKey)) {
       safeEnv[key] = value;
     } else {
       strippedKeys.push(key);
@@ -91,6 +96,7 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
     inWorktree: true,
     worktreeRoot: worktreePath,
     targetPath: worktreePath,
+    killSwitchPath: options.killSwitchPath,
   });
   if (!guard.allowed) {
     throw new Error(`Guardrail refused Tirion task (${guard.ruleId}): ${guard.reason} ${guard.suggestion ?? ''}`);
@@ -117,7 +123,7 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
   const supervisor = new SubagentSupervisor({
     runner,
     store,
-    supervisorId: `nightshift-${options.lane}`,
+    supervisorId: `nightshift-${options.lane}-${options.taskId}-${crypto.randomBytes(3).toString('hex')}`,
     maxConcurrent: 4,
     maxDepth: 2,
   });

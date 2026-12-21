@@ -30,6 +30,19 @@
     gateEl.textContent = `SONAR GATE: ${gate}`;
     gateEl.className = gate === 'OK' ? 'badge badge-ok' : 'badge badge-danger';
 
+    const proofsBadge = document.getElementById('formal-proofs-badge');
+    const fv = state.formalVerification;
+    if (fv) {
+      const statesText = Number(fv.statesExplored || 0).toLocaleString('en-US');
+      const bugsCount = Number(fv.counterexamplesCount || 0);
+      proofsBadge.textContent = `PROOFS: ${statesText} STATES · ${bugsCount} BUGS`;
+      proofsBadge.className =
+        fv.modelCheckPassed && bugsCount === 0 ? 'badge badge-ok' : 'badge badge-danger';
+    } else {
+      proofsBadge.textContent = 'PROOFS: PENDING';
+      proofsBadge.className = 'badge badge-neutral';
+    }
+
     const ksBtn = document.getElementById('kill-switch-toggle');
     const active = Boolean(state.killSwitchActive);
     ksBtn.textContent = active ? 'Kill Switch: ACTIVE' : 'Kill Switch: OFF';
@@ -168,10 +181,81 @@
     }
   }
 
+  function createProofStat(label, value, valueClass) {
+    const stat = el('div', 'proof-stat');
+    stat.appendChild(el('span', 'metric-label', label));
+    stat.appendChild(el('span', `mono ${valueClass || ''}`.trim(), value));
+    return stat;
+  }
+
+  function renderFormalVerification(state) {
+    const feed = document.getElementById('formal-proofs-feed');
+    const pill = document.getElementById('proofs-status-pill');
+    feed.replaceChildren();
+    const fv = state.formalVerification;
+    if (!fv) {
+      pill.textContent = 'Pending';
+      feed.appendChild(
+        el('p', 'empty-state', 'Run `npm run verify-proofs` or `npm run demo` to generate formal proof telemetry.'),
+      );
+      return;
+    }
+
+    const allOk = Boolean(fv.modelCheckPassed) && fv.counterexamplesCount === 0;
+    pill.textContent = allOk ? 'VERIFIED' : 'FAILED';
+
+    const grid = el('div', 'proof-stat-grid');
+    grid.appendChild(
+      createProofStat('States Explored', Number(fv.statesExplored || 0).toLocaleString('en-US'), 'ok'),
+    );
+    grid.appendChild(
+      createProofStat('Transitions', Number(fv.transitionsChecked || 0).toLocaleString('en-US'), 'accent'),
+    );
+    grid.appendChild(
+      createProofStat(
+        'Invariants',
+        `${fv.invariantsPassed}/${fv.invariantsTotal} · ${fv.counterexamplesCount} bugs`,
+        allOk ? 'ok' : 'danger',
+      ),
+    );
+    grid.appendChild(
+      createProofStat(
+        'Planted Bugs Caught',
+        `${fv.plantedBugsCaught}/${fv.plantedBugsTotal}`,
+        fv.plantedBugsCaught === fv.plantedBugsTotal ? 'ok' : 'danger',
+      ),
+    );
+    feed.appendChild(grid);
+
+    const anttCard = el('div', 'feed-item');
+    const anttRow = el('div', 'proof-row');
+    anttRow.appendChild(el('span', 'mono accent', 'Anthropic Rattle + AnTT'));
+    const anttVerified = fv.anttProofStatus === 'verified';
+    const anttDenom = Math.max(6, Number(fv.anttTheoremsProved || 0));
+    const anttBadgeText = anttVerified
+      ? `${fv.anttTheoremsProved}/${anttDenom} PROVED`
+      : `PENDING (${fv.anttTheoremsProved}/6)`;
+    anttRow.appendChild(
+      el('span', anttVerified ? 'badge badge-ok' : 'badge badge-warn', anttBadgeText),
+    );
+    anttCard.appendChild(anttRow);
+    if (fv.anttReceiptHash) {
+      anttCard.appendChild(
+        el('div', 'mono-dim', `Receipt SHA-256: ${String(fv.anttReceiptHash).slice(0, 24)}...`),
+      );
+    } else {
+      anttCard.appendChild(
+        el('div', 'mono-dim', 'Awaiting verification/rattle/proof-receipt.json'),
+      );
+    }
+    feed.appendChild(anttCard);
+  }
+
   function renderAll(state) {
     latestState = state;
     renderHeaderAndTelemetry(state);
     renderLanes(state);
+    renderFormalVerification(state);
     renderHooks(state);
     renderCheckpoints(state);
   }

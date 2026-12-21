@@ -83,4 +83,105 @@ describe('guardrails', () => {
     expect(halted.allowed).toBe(false);
     expect(halted.ruleId).toBe('KILL_SWITCH_ACTIVE');
   });
+
+  it('blocks split-flag rm, PowerShell aliases, refspec main/force pushes, and traversal/symlink escapes', () => {
+    const destructiveVariants = [
+      'rm -r -f /tmp/prod',
+      'rm --recursive --force /tmp/prod',
+      'ri -r -fo C:\\temp',
+      'Remove-Item -Recurse -Force C:\\temp',
+      'del /q /s C:\\temp',
+      'rd /s /q C:\\temp',
+    ];
+    for (const cmd of destructiveVariants) {
+      const res = evaluateGuardrailHook(cmd, { inWorktree: false, killSwitchPath: tempKillSwitch });
+      expect(res.allowed, cmd).toBe(false);
+      expect(res.ruleId, cmd).toBe('NO_DESTRUCTIVE_FS');
+    }
+
+    // Root/parent recursive delete must be blocked even when inWorktree is true
+    const rootDelete = evaluateGuardrailHook('rm -rf /', {
+      inWorktree: true,
+      killSwitchPath: tempKillSwitch,
+    });
+    expect(rootDelete.allowed).toBe(false);
+    expect(rootDelete.ruleId).toBe('NO_DESTRUCTIVE_FS');
+
+    const pushBypasses = [
+      'git push -u origin main',
+      'git push origin HEAD:main',
+      'git push origin nightshift/sonar/t1:main',
+      'git push origin nightshift/sonar/t1:refs/heads/master',
+      'git push origin +nightshift/sonar/t1',
+      'git push --force-with-lease=main:abc origin nightshift/sonar/t1',
+      'git -C . push origin main',
+      'git push origin :nightshift/sonar/t1',
+    ];
+    for (const cmd of pushBypasses) {
+      const res = evaluateGuardrailHook(cmd, { inWorktree: true, killSwitchPath: tempKillSwitch });
+      expect(res.allowed, cmd).toBe(false);
+      expect(res.ruleId, cmd).toBe('NO_MAIN_PUSH');
+    }
+
+    const safeRefspec = evaluateGuardrailHook('git push origin HEAD:nightshift/sonar/t1', {
+      inWorktree: true,
+      killSwitchPath: tempKillSwitch,
+    });
+    expect(safeRefspec.allowed).toBe(true);
+
+    const secretVariants = [
+      'cat .env.production',
+      'cat<.env',
+      'cat ~/.ssh/id_ed25519',
+      'cat secrets.json',
+      'cat .npmrc',
+    ];
+    for (const cmd of secretVariants) {
+      const res = evaluateGuardrailHook(cmd, { inWorktree: true, killSwitchPath: tempKillSwitch });
+      expect(res.allowed, cmd).toBe(false);
+      expect(res.ruleId, cmd).toBe('NO_SECRET_ACCESS');
+    }
+
+    const truncateSql = evaluateGuardrailHook('psql -c "TRUNCATE users;"', {
+      inWorktree: true,
+      killSwitchPath: tempKillSwitch,
+    });
+    expect(truncateSql.allowed).toBe(false);
+    expect(truncateSql.ruleId).toBe('NO_DB_DESTROY');
+
+    const wtRoot = path.join(tempDir, 'wt-confinement');
+    const outsideDir = path.join(tempDir, 'outside-target');
+    fs.mkdirSync(wtRoot, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    const relEscape = evaluateGuardrailHook('edit file', {
+      inWorktree: true,
+      worktreeRoot: wtRoot,
+      targetPath: '../outside-target/secret.ts',
+      killSwitchPath: tempKillSwitch,
+    });
+    expect(relEscape.allowed).toBe(false);
+    expect(relEscape.ruleId).toBe('WORKTREE_CONFINEMENT');
+
+    const relSafe = evaluateGuardrailHook('edit file', {
+      inWorktree: true,
+      worktreeRoot: wtRoot,
+      targetPath: 'src/auth.ts',
+      killSwitchPath: tempKillSwitch,
+    });
+    expect(relSafe.allowed).toBe(true);
+
+    const linkPath = path.join(wtRoot, 'escape-link');
+    if (!fs.existsSync(linkPath)) {
+      fs.symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    const symlinkEscape = evaluateGuardrailHook('edit file', {
+      inWorktree: true,
+      worktreeRoot: wtRoot,
+      targetPath: path.join(linkPath, 'file.ts'),
+      killSwitchPath: tempKillSwitch,
+    });
+    expect(symlinkEscape.allowed).toBe(false);
+    expect(symlinkEscape.ruleId).toBe('WORKTREE_CONFINEMENT');
+  });
 });

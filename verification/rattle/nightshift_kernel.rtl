@@ -1,0 +1,271 @@
+// Night Shift Formal Safety & Checkpoint Kernel — Rattle Specification
+// Verified syntax against anthropics/rattle (`rattle/examples/`, `rattle/tests/programs/`, `skills/rattle/SKILL.md`)
+// Models:
+//   - src/hooks/guardrails.ts       (Theorems 1 & 2: Kill-Switch Dominance & Branch Authority)
+//   - src/sandbox/worktree.ts       (Theorem 3: Shared Worktree / Git Object Crash Safety)
+//   - src/workflows/orchestrator.ts (Theorem 4: Crash-Recovery Exact-Once Idempotency)
+//   - src/config.ts & lanes/*.ts    (Theorem 5: Admission Gate Soundness)
+//   - src/config.ts & orchestrator  (Theorem 6: Budget & Iteration Termination)
+
+#![targets("x86_64-linux")]
+
+ghost { from RattleGenerated.Prelude use Bool, false, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌ };
+
+#[derive(Copy, Clone, Drop)]
+pub enum GuardrailRule {
+    Allow,
+    KillSwitchActive,
+    NoDestructiveFs,
+    NoMainPush,
+    NoSecretAccess,
+    NoDbDestroy,
+    WorktreeConfinement,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct GuardrailInput {
+    pub kill_switch: bool,
+    pub is_destructive_fs: bool,
+    pub in_worktree: bool,
+    pub is_git_push: bool,
+    pub is_force_push: bool,
+    pub is_main_push: bool,
+    pub is_nightshift_branch: bool,
+    pub is_secret_access: bool,
+    pub is_db_destroy: bool,
+    pub escapes_worktree: bool,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct GuardrailDecision {
+    pub allowed: bool,
+    pub rule: GuardrailRule,
+}
+
+/// Evaluates Night Shift's guardrail hook (`src/hooks/guardrails.ts::evaluateGuardrailHook`).
+/// Enforces Theorem 1 (Kill-Switch Dominance) and Theorem 2 (Branch Authority / No Main or Force Push).
+#[total]
+pub fn evaluate_guardrail(inp: GuardrailInput) -> GuardrailDecision
+    ensures kill_switch_dominance {
+        inp.kill_switch ≡ true
+        → result.allowed ≡ false × result.rule ≡ types.KillSwitchActive
+    }
+    ensures branch_authority {
+        inp.is_git_push ≡ true
+        → result.allowed ≡ true
+        → inp.is_main_push ≡ false
+          × inp.is_force_push ≡ false
+          × inp.is_nightshift_branch ≡ true
+    }
+{
+    if inp.kill_switch {
+        return GuardrailDecision {
+            allowed: false,
+            rule: GuardrailRule::KillSwitchActive,
+        };
+    }
+    if inp.is_destructive_fs && !inp.in_worktree {
+        return GuardrailDecision {
+            allowed: false,
+            rule: GuardrailRule::NoDestructiveFs,
+        };
+    }
+    if inp.is_git_push {
+        if inp.is_force_push || inp.is_main_push || !inp.is_nightshift_branch {
+            return GuardrailDecision {
+                allowed: false,
+                rule: GuardrailRule::NoMainPush,
+            };
+        }
+    }
+    if inp.is_secret_access {
+        return GuardrailDecision {
+            allowed: false,
+            rule: GuardrailRule::NoSecretAccess,
+        };
+    }
+    if inp.is_db_destroy {
+        return GuardrailDecision {
+            allowed: false,
+            rule: GuardrailRule::NoDbDestroy,
+        };
+    }
+    if inp.escapes_worktree || !inp.in_worktree {
+        return GuardrailDecision {
+            allowed: false,
+            rule: GuardrailRule::WorktreeConfinement,
+        };
+    }
+    GuardrailDecision {
+        allowed: true,
+        rule: GuardrailRule::Allow,
+    }
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct SharedGitObject {
+    pub held_by_lane_a: bool,
+    pub held_by_lane_b: bool,
+    pub other_refs: u64,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct CleanupOutcome {
+    pub object: SharedGitObject,
+    pub ref_count: u64,
+    pub freed: bool,
+}
+
+/// Cleans up Lane A's worktree reference after a crash (`src/sandbox/worktree.ts::removeWorktree`).
+/// Enforces Theorem 3 (Shared Worktree / Git Object Crash Safety): any object still held by Lane B
+/// retains `ref_count >= 1` and is never freed by Lane A's cleanup/prune.
+#[total]
+pub fn cleanup_lane_a_object(obj: SharedGitObject) -> CleanupOutcome
+    requires no_overflow { obj.other_refs < 1000000 }
+    ensures lane_b_preserved {
+        obj.held_by_lane_b ≡ true
+        → result.object.held_by_lane_b ≡ true
+          × 1 ≤ result.ref_count
+          × result.freed ≡ false
+    }
+{
+    let cleaned = SharedGitObject {
+        held_by_lane_a: false,
+        held_by_lane_b: obj.held_by_lane_b,
+        other_refs: obj.other_refs,
+    };
+    let lane_b_ref: u64 = if cleaned.held_by_lane_b { 1 } else { 0 };
+    let rc = lane_b_ref + cleaned.other_refs;
+    CleanupOutcome {
+        object: cleaned,
+        ref_count: rc,
+        freed: rc == 0,
+    }
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct LaneExecutionPlan {
+    pub pre_crash_runs: u64,
+    pub resume_runs: u64,
+    pub total_runs: u64,
+}
+
+/// Computes crash-recovery execution counts for lane index `lane_idx` when a shift crashes after
+/// checkpointing `checkpoint_k` lanes out of `total_lanes` (`src/workflows/orchestrator.ts::resumeNightShift`).
+/// Enforces Theorem 4 (Crash-Recovery Exact-Once Idempotency):
+///   - Every lane `0 <= lane_idx < total_lanes` executes exactly once (`total_runs == 1`).
+///   - Completed lanes (`lane_idx < checkpoint_k`) have `resume_runs == 0` (no duplicate work).
+///   - Uncompleted lanes (`checkpoint_k <= lane_idx < total_lanes`) have `resume_runs == 1` (no skipped work).
+#[total]
+pub fn crash_recovery_lane_runs(
+    total_lanes: u64,
+    checkpoint_k: u64,
+    lane_idx: u64,
+) -> LaneExecutionPlan
+    requires valid_checkpoint { checkpoint_k ≤ total_lanes }
+    requires valid_lane { lane_idx < total_lanes }
+    ensures exact_once { result.total_runs ≡ 1 }
+    ensures no_duplicate_work { lane_idx < checkpoint_k → result.resume_runs ≡ 0 }
+    ensures no_skipped_work { checkpoint_k ≤ lane_idx → result.pre_crash_runs ≡ 0 × result.resume_runs ≡ 1 }
+{
+    let pre_crash_runs: u64 = if lane_idx < checkpoint_k { 1 } else { 0 };
+    let completed_on_disk = lane_idx < checkpoint_k;
+    let resume_runs: u64 = if completed_on_disk { 0 } else { 1 };
+    LaneExecutionPlan {
+        pre_crash_runs,
+        resume_runs,
+        total_runs: pre_crash_runs + resume_runs,
+    }
+}
+
+#[derive(Copy, Clone, Drop)]
+pub enum QualityGate {
+    Ok,
+    Warn,
+    Error,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct AdmissionInput {
+    pub tests_passed: bool,
+    pub quality_gate: QualityGate,
+    pub open_draft_pr_only: bool,
+    pub auto_merge: bool,
+    pub guardrail_allowed: bool,
+}
+
+/// Evaluates Night Shift's PR admission gate (`src/config.ts::validateConfig` & lane admission).
+/// Enforces Theorem 5 (Admission Gate Soundness): a draft PR is admitted only when tests passed,
+/// the SonarQube quality gate is OK, draft-only mode is enabled, auto-merge is disabled, and guardrails passed.
+#[total]
+pub fn admit_draft_pr(inp: AdmissionInput) -> bool
+    ensures admission_soundness {
+        result ≡ true
+        → inp.tests_passed ≡ true
+          × inp.quality_gate ≡ types.Ok
+          × inp.open_draft_pr_only ≡ true
+          × inp.auto_merge ≡ false
+          × inp.guardrail_allowed ≡ true
+    }
+{
+    let qg_ok = match inp.quality_gate {
+        QualityGate::Ok => true,
+        QualityGate::Warn => false,
+        QualityGate::Error => false,
+    };
+    inp.tests_passed && qg_ok && inp.open_draft_pr_only && !inp.auto_merge && inp.guardrail_allowed
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct ShiftBudgetState {
+    pub spend_cents: u64,
+    pub max_budget_cents: u64,
+    pub iter: u64,
+    pub max_iters: u64,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct StepTransition {
+    pub executed: bool,
+    pub next: ShiftBudgetState,
+}
+
+/// Advances the Night Shift Brain-Hands execution loop by one bounded step.
+/// Enforces Theorem 6 (Budget & Iteration Termination):
+///   - `spend_cents <= max_budget_cents` and `iter <= max_iters` are preserved inductively.
+///   - Whenever a step executes, the ranking measure `max_iters - iter` strictly decreases.
+#[total]
+pub fn advance_budget_step(state: ShiftBudgetState, step_cost_cents: u64) -> StepTransition
+    requires bounded_input {
+        state.spend_cents ≤ state.max_budget_cents
+        × state.iter ≤ state.max_iters
+        × state.max_budget_cents < 1000000000
+        × step_cost_cents < 1000000000
+        × state.max_iters < 1000000000
+    }
+    ensures budget_invariant {
+        result.next.spend_cents ≤ result.next.max_budget_cents
+        × result.next.iter ≤ result.next.max_iters
+    }
+    ensures measure_decreases {
+        result.executed ≡ true
+        → result.next.max_iters - result.next.iter < state.max_iters - state.iter
+    }
+{
+    if state.iter < state.max_iters && state.spend_cents + step_cost_cents <= state.max_budget_cents {
+        StepTransition {
+            executed: true,
+            next: ShiftBudgetState {
+                spend_cents: state.spend_cents + step_cost_cents,
+                max_budget_cents: state.max_budget_cents,
+                iter: state.iter + 1,
+                max_iters: state.max_iters,
+            },
+        }
+    } else {
+        StepTransition {
+            executed: false,
+            next: state,
+        }
+    }
+}

@@ -1,0 +1,548 @@
+-- Night Shift Formal Mathematical Proofs in Anthropic AnTT (Cartesian Cubical Type Theory)
+-- Zero axioms, zero postulates, zero sorry/admit, zero holes.
+-- Self-contained pure constructive cubical proof module modeling:
+--   1. src/hooks/guardrails.ts       — Theorem 1: Kill-Switch Dominance
+--   2. src/hooks/guardrails.ts       — Theorem 2: Branch Authority (No Main / No Force Push)
+--   3. src/sandbox/worktree.ts       — Theorem 3: Shared Worktree / Git Object Crash Safety
+--   4. src/workflows/orchestrator.ts — Theorem 4: Crash-Recovery Exact-Once Idempotency
+--   5. src/config.ts & lanes/*.ts    — Theorem 5: Admission Gate Soundness
+--   6. src/config.ts & orchestrator  — Theorem 6: Budget & Iteration Termination
+
+-- ============================================================================
+-- Section 0: Constructive Cubical Core (Paths, Booleans, Naturals, Lists)
+-- ============================================================================
+
+infix 4 ◌≡◌
+infix 4 ◌≢◌
+infixr 30 ◌∙◌
+
+abbrev pub ◌≡◌ {ℓ} : {A : Type ℓ} → A → A → Type ℓ
+◌≡◌ {A = A} a b = (i : 𝕀) → A [ i = 0 ↦ a | i = 1 ↦ b ]
+
+abbrev pub ◌≢◌ {ℓ} : {A : Type ℓ} → A → A → Type ℓ
+a ≢ b = a ≡ b → ⊥
+
+abbrev pub refl {ℓ} : {A : Type ℓ} {a : A} → a ≡ a
+refl {a = a} = λ _. a
+
+abbrev pub sym {ℓ} : {A : Type ℓ} {a b : A} → a ≡ b → b ≡ a
+sym {a = a} p = λ i. hcom 0 1 a [ i = 0 ↦ j. p j | i = 1 ↦ _. a ]
+
+abbrev pub ◌∙◌ {ℓ} : {A : Type ℓ} {a b c : A} → a ≡ b → b ≡ c → a ≡ c
+◌∙◌ {a = a} p q = λ i. hcom 0 1 (p i) [ i = 0 ↦ _. a | i = 1 ↦ j. q j ]
+
+abbrev pub ap {ℓ ℓ'} : {A : Type ℓ} {B : Type ℓ'} (f : A → B) {x y : A} → x ≡ y → f x ≡ f y
+ap f p = λ i. f (p i)
+
+abbrev pub subst {ℓ ℓ'} : {A : Type ℓ} (P : A → Type ℓ') {x y : A} → x ≡ y → P x → P y
+subst P p x = coe 0 1 (i. P (p i)) x
+
+-- Booleans
+pub data Bool : Type 0 where
+  false true : Bool
+
+abbrev pub cond {ℓ} : {A : Type ℓ} → Bool → A → A → A
+cond true x y = x
+cond false x y = y
+
+infixl 35 ◌&&◌
+infixl 30 ◌||◌
+
+abbrev pub not : Bool → Bool
+not true = false
+not false = true
+
+abbrev pub ◌&&◌ : Bool → Bool → Bool
+true && b = b
+false && b = false
+
+abbrev pub ◌||◌ : Bool → Bool → Bool
+true || b = true
+false || b = b
+
+abbrev boolCode : Bool → Type 0
+boolCode true = Unit
+boolCode false = ⊥
+
+pub true≢false : true ≢ false
+true≢false e = subst boolCode e tt
+
+pub false≢true : false ≢ true
+false≢true e = subst boolCode (sym e) tt
+
+pub cond_true {ℓ} : {A : Type ℓ} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+cond_true true x y _ = refl
+cond_true false x y h = absurd (false≢true h)
+
+pub cond_false {ℓ} : {A : Type ℓ} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+cond_false true x y h = absurd (true≢false h)
+cond_false false x y _ = refl
+
+pub and_true_both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+and_true_both true b h = (refl, h)
+and_true_both false b h = absurd (false≢true h)
+
+pub and_false_right : (a b : Bool) → a ≡ true → (a && b) ≡ false → b ≡ false
+and_false_right true b _ h = h
+and_false_right false b ha _ = absurd (false≢true ha)
+
+pub or_false_both : (a b : Bool) → (a || b) ≡ false → (a ≡ false) × (b ≡ false)
+or_false_both true b h = absurd (true≢false h)
+or_false_both false b h = (refl, h)
+
+pub not_false_implies_true : (b : Bool) → not b ≡ false → b ≡ true
+not_false_implies_true true _ = refl
+not_false_implies_true false h = absurd (true≢false h)
+
+pub not_true_implies_false : (b : Bool) → not b ≡ true → b ≡ false
+not_true_implies_false true h = absurd (false≢true h)
+not_true_implies_false false _ = refl
+
+-- Naturals & Order
+pub data Nat : Type 0 where
+  zero : Nat
+  suc : Nat → Nat
+
+infixl 65 ◌+◌
+infixl 65 ◌-◌
+infix 4 ◌≤◌
+infix 4 ◌<◌
+
+abbrev pub ◌+◌ : Nat → Nat → Nat
+zero + n = n
+(suc m) + n = suc (m + n)
+
+abbrev pub ◌-◌ : Nat → Nat → Nat
+zero - _ = zero
+(suc m) - zero = suc m
+(suc m) - (suc n) = m - n
+
+abbrev pub ◌≤◌ : Nat → Nat → Type 0
+zero ≤ _ = Unit
+(suc _) ≤ zero = ⊥
+(suc m) ≤ (suc n) = m ≤ n
+
+abbrev pub ◌<◌ : Nat → Nat → Type 0
+m < n = (suc m) ≤ n
+
+abbrev pub leb : Nat → Nat → Bool
+leb zero _ = true
+leb (suc _) zero = false
+leb (suc m) (suc n) = leb m n
+
+abbrev pub ltb : Nat → Nat → Bool
+ltb _ zero = false
+ltb zero (suc _) = true
+ltb (suc m) (suc n) = ltb m n
+
+abbrev pub isZero : Nat → Bool
+isZero zero = true
+isZero (suc _) = false
+
+abbrev pub boolToNat : Bool → Nat
+boolToNat false = zero
+boolToNat true = suc zero
+
+pub le_refl : (n : Nat) → n ≤ n
+le_refl zero = tt
+le_refl (suc n) = le_refl n
+
+pub sub_zero : (n : Nat) → (n - zero) ≡ n
+sub_zero zero = refl
+sub_zero (suc _) = refl
+
+pub add_zero_right : (n : Nat) → (n + zero) ≡ n
+add_zero_right zero = refl
+add_zero_right (suc n) = ap suc (add_zero_right n)
+
+pub ltb_true_of_lt : (m n : Nat) → m < n → ltb m n ≡ true
+ltb_true_of_lt _ zero h = absurd h
+ltb_true_of_lt zero (suc _) _ = refl
+ltb_true_of_lt (suc m) (suc n) h = ltb_true_of_lt m n h
+
+pub ltb_false_of_le : (m n : Nat) → n ≤ m → ltb m n ≡ false
+ltb_false_of_le _ zero _ = refl
+ltb_false_of_le zero (suc _) h = absurd h
+ltb_false_of_le (suc m) (suc n) h = ltb_false_of_le m n h
+
+pub le_of_leb_true : (m n : Nat) → leb m n ≡ true → m ≤ n
+le_of_leb_true zero _ _ = tt
+le_of_leb_true (suc _) zero h = absurd (false≢true h)
+le_of_leb_true (suc m) (suc n) h = le_of_leb_true m n h
+
+pub lt_of_ltb_true : (m n : Nat) → ltb m n ≡ true → m < n
+lt_of_ltb_true _ zero h = absurd (false≢true h)
+lt_of_ltb_true zero (suc _) _ = tt
+lt_of_ltb_true (suc m) (suc n) h = lt_of_ltb_true m n h
+
+pub sub_suc_lt_sub : (n i : Nat) → i < n → (n - suc i) < (n - i)
+sub_suc_lt_sub zero _ h = absurd h
+sub_suc_lt_sub (suc n) zero _ = subst (λ x. x ≤ n) (sym (sub_zero n)) (le_refl n)
+sub_suc_lt_sub (suc n) (suc i) h = sub_suc_lt_sub n i h
+
+-- Lists (for repository object store proofs)
+infixr 5 ◌∷◌
+pub data List (A : Type 0) : Type 0 where
+  [] : List A
+  ◌∷◌ : A → List A → List A
+
+abbrev pub mapList : {A B : Type 0} → (A → B) → List A → List B
+mapList _ [] = []
+mapList f (x ∷ xs) = f x ∷ mapList f xs
+
+abbrev pub AllList : {A : Type 0} → (A → Type 0) → List A → Type 0
+AllList _ [] = Unit
+AllList P (x ∷ xs) = P x × AllList P xs
+
+-- ============================================================================
+-- Section 1: Guardrail Policy Model (src/hooks/guardrails.ts)
+--   Theorem 1: Kill-Switch Dominance
+--   Theorem 2: Branch Authority / No Main or Force Push
+-- ============================================================================
+
+pub data GuardrailRule : Type 0 where
+  RULE_ALLOW : GuardrailRule
+  RULE_KILL_SWITCH_ACTIVE : GuardrailRule
+  RULE_NO_DESTRUCTIVE_FS : GuardrailRule
+  RULE_NO_MAIN_PUSH : GuardrailRule
+  RULE_NO_SECRET_ACCESS : GuardrailRule
+  RULE_NO_DB_DESTROY : GuardrailRule
+  RULE_WORKTREE_CONFINEMENT : GuardrailRule
+
+pub record GuardrailInput : Type 0 where
+  pub killSwitch : Bool
+  pub isDestructiveFs : Bool
+  pub inWorktree : Bool
+  pub isGitPush : Bool
+  pub isForcePush : Bool
+  pub isMainPush : Bool
+  pub isNightshiftBranch : Bool
+  pub isSecretAccess : Bool
+  pub isDbDestroy : Bool
+  pub escapesWorktree : Bool
+
+pub record GuardrailDecision : Type 0 where
+  pub allowed : Bool
+  pub rule : GuardrailRule
+
+abbrev pub evaluateGuardrail : GuardrailInput → GuardrailDecision
+evaluateGuardrail inp =
+  cond inp.killSwitch
+    (record { allowed = false; rule = RULE_KILL_SWITCH_ACTIVE })
+    (cond (inp.isDestructiveFs && not inp.inWorktree)
+      (record { allowed = false; rule = RULE_NO_DESTRUCTIVE_FS })
+      (cond (inp.isGitPush && (inp.isForcePush || inp.isMainPush || not inp.isNightshiftBranch))
+        (record { allowed = false; rule = RULE_NO_MAIN_PUSH })
+        (cond inp.isSecretAccess
+          (record { allowed = false; rule = RULE_NO_SECRET_ACCESS })
+          (cond inp.isDbDestroy
+            (record { allowed = false; rule = RULE_NO_DB_DESTROY })
+            (cond (inp.escapesWorktree || not inp.inWorktree)
+              (record { allowed = false; rule = RULE_WORKTREE_CONFINEMENT })
+              (record { allowed = true; rule = RULE_ALLOW }))))))
+
+pub guard_step_allowed :
+    (flag : Bool) (r : GuardrailRule) (rest : GuardrailDecision)
+    → (cond flag (record { allowed = false; rule = r }) rest).allowed ≡ true
+    → (flag ≡ false) × (rest.allowed ≡ true)
+guard_step_allowed true _ _ h = absurd (false≢true h)
+guard_step_allowed false _ _ h = (refl, h)
+
+-- THEOREM 1: Kill-Switch Dominance
+-- Whenever killSwitch = true, evaluateGuardrail ALWAYS returns allowed = false
+-- with rule = RULE_KILL_SWITCH_ACTIVE, regardless of every other input flag.
+pub theorem1_kill_switch_dominance :
+    (inp : GuardrailInput)
+    → inp.killSwitch ≡ true
+    → ((evaluateGuardrail inp).allowed ≡ false)
+      × ((evaluateGuardrail inp).rule ≡ RULE_KILL_SWITCH_ACTIVE)
+theorem1_kill_switch_dominance inp hk =
+  let eq = cond_true {A = GuardrailDecision} inp.killSwitch
+             (record { allowed = false; rule = RULE_KILL_SWITCH_ACTIVE })
+             (cond (inp.isDestructiveFs && not inp.inWorktree)
+               (record { allowed = false; rule = RULE_NO_DESTRUCTIVE_FS })
+               (cond (inp.isGitPush && (inp.isForcePush || inp.isMainPush || not inp.isNightshiftBranch))
+                 (record { allowed = false; rule = RULE_NO_MAIN_PUSH })
+                 (cond inp.isSecretAccess
+                   (record { allowed = false; rule = RULE_NO_SECRET_ACCESS })
+                   (cond inp.isDbDestroy
+                     (record { allowed = false; rule = RULE_NO_DB_DESTROY })
+                     (cond (inp.escapesWorktree || not inp.inWorktree)
+                       (record { allowed = false; rule = RULE_WORKTREE_CONFINEMENT })
+                       (record { allowed = true; rule = RULE_ALLOW }))))))
+             hk
+  in (ap (λ d. d.allowed) eq, ap (λ d. d.rule) eq)
+
+-- THEOREM 2: Branch Authority / No Main or Force Push
+-- For any git push that evaluateGuardrail allows (allowed = true), it MUST hold that:
+--   isMainPush = false, isForcePush = false, and isNightshiftBranch = true.
+pub theorem2_branch_authority_no_main_or_force_push :
+    (inp : GuardrailInput)
+    → inp.isGitPush ≡ true
+    → (evaluateGuardrail inp).allowed ≡ true
+    → (inp.isMainPush ≡ false)
+      × (inp.isForcePush ≡ false)
+      × (inp.isNightshiftBranch ≡ true)
+theorem2_branch_authority_no_main_or_force_push inp hpush hallow =
+  let s1 = guard_step_allowed inp.killSwitch RULE_KILL_SWITCH_ACTIVE _ hallow in
+  let s2 = guard_step_allowed (inp.isDestructiveFs && not inp.inWorktree) RULE_NO_DESTRUCTIVE_FS _ s1.1 in
+  let s3 = guard_step_allowed
+             (inp.isGitPush && (inp.isForcePush || inp.isMainPush || not inp.isNightshiftBranch))
+             RULE_NO_MAIN_PUSH
+             _
+             s2.1 in
+  let badPushFalse = and_false_right inp.isGitPush
+                       (inp.isForcePush || inp.isMainPush || not inp.isNightshiftBranch)
+                       hpush
+                       s3.0 in
+  let p1 = or_false_both (inp.isForcePush || inp.isMainPush) (not inp.isNightshiftBranch) badPushFalse in
+  let p2 = or_false_both inp.isForcePush inp.isMainPush p1.0 in
+  (p2.1, p2.0, not_false_implies_true inp.isNightshiftBranch p1.1)
+
+-- ============================================================================
+-- Section 2: Shared Worktree / Git Object Crash Safety (src/sandbox/worktree.ts)
+--   Theorem 3: Crashing and cleaning up Lane A never frees an object with
+--              refCount > 0 still needed by Lane B.
+-- ============================================================================
+
+pub record SharedGitObject : Type 0 where
+  pub heldByLaneA : Bool
+  pub heldByLaneB : Bool
+  pub otherRefs : Nat
+
+abbrev pub refCount : SharedGitObject → Nat
+refCount obj = boolToNat obj.heldByLaneA + (boolToNat obj.heldByLaneB + obj.otherRefs)
+
+abbrev pub isFreed : SharedGitObject → Bool
+isFreed obj = isZero (refCount obj)
+
+abbrev pub cleanupLaneA : SharedGitObject → SharedGitObject
+cleanupLaneA obj = record {
+  heldByLaneA = false;
+  heldByLaneB = obj.heldByLaneB;
+  otherRefs = obj.otherRefs
+}
+
+pub laneB_ref_survives_cleanup :
+    (b : Bool) (other : Nat) → b ≡ true
+    → (b ≡ true)
+      × (zero < (boolToNat b + other))
+      × (isZero (boolToNat b + other) ≡ false)
+laneB_ref_survives_cleanup true _ _ = (refl, tt, refl)
+laneB_ref_survives_cleanup false _ h = absurd (false≢true h)
+
+-- THEOREM 3: Shared Worktree / Git Object Crash Safety (Per-Object)
+-- Whenever Lane B holds a reference to a shared Git object, crashing and cleaning up
+-- Lane A preserves Lane B's reference, keeps refCount > 0, and guarantees isFreed = false.
+pub theorem3_shared_worktree_crash_safety :
+    (obj : SharedGitObject)
+    → obj.heldByLaneB ≡ true
+    → ((cleanupLaneA obj).heldByLaneB ≡ true)
+      × (zero < refCount (cleanupLaneA obj))
+      × (isFreed (cleanupLaneA obj) ≡ false)
+theorem3_shared_worktree_crash_safety obj hb =
+  laneB_ref_survives_cleanup obj.heldByLaneB obj.otherRefs hb
+
+-- THEOREM 3 (Store-Wide Extension): Mapping Lane A cleanup across an arbitrary list
+-- of shared repository objects preserves safety for every object needed by Lane B.
+abbrev pub ObjectSafeAfterCleanup : SharedGitObject → Type 0
+ObjectSafeAfterCleanup o =
+  o.heldByLaneB ≡ true → (zero < refCount o) × (isFreed o ≡ false)
+
+pub theorem3_shared_object_store_crash_safety :
+    (store : List SharedGitObject)
+    → AllList ObjectSafeAfterCleanup (mapList cleanupLaneA store)
+theorem3_shared_object_store_crash_safety [] = tt
+theorem3_shared_object_store_crash_safety (o ∷ os) =
+  (λ hb. let r = theorem3_shared_worktree_crash_safety o hb in (r.1, r.2),
+   theorem3_shared_object_store_crash_safety os)
+
+-- ============================================================================
+-- Section 3: Crash-Recovery Exact-Once Idempotency (src/workflows/orchestrator.ts)
+--   Theorem 4: Crashing after step k and resuming from disk checkpoint executes
+--              every lane exactly once (0 skipped uncompleted, 0 repeated finished).
+-- ============================================================================
+
+abbrev pub one : Nat
+one = suc zero
+
+abbrev pub preCrashRuns : Nat → Nat → Nat
+preCrashRuns k i = cond (ltb i k) one zero
+
+abbrev pub completedInCheckpoint : Nat → Nat → Bool
+completedInCheckpoint k i = ltb i k
+
+abbrev pub resumeRuns : Nat → Nat → Nat → Nat
+resumeRuns totalLanes k i =
+  cond (completedInCheckpoint k i) zero (cond (ltb i totalLanes) one zero)
+
+abbrev pub totalRuns : Nat → Nat → Nat → Nat
+totalRuns totalLanes k i = preCrashRuns k i + resumeRuns totalLanes k i
+
+pub exact_once_split :
+    (b t : Bool) → t ≡ true
+    → (cond b one zero + cond b zero (cond t one zero)) ≡ one
+exact_once_split true t _ = refl
+exact_once_split false t ht = cond_true t one zero ht
+
+-- THEOREM 4: Crash-Recovery Exact-Once Idempotency
+-- For ANY workflow of `totalLanes` lanes, ANY crash checkpoint `k ≤ totalLanes`,
+-- and ANY lane `i < totalLanes`:
+--   1. Total executions across pre-crash + resume equals exactly 1 (`totalRuns = 1`).
+--   2. Already-checkpointed lanes (`i < k`) execute 0 times on resume (no duplicate work).
+--   3. Uncompleted lanes (`k ≤ i < totalLanes`) execute 0 times pre-crash and 1 time on resume (no skipped work).
+pub theorem4_crash_recovery_exact_once :
+    (totalLanes k i : Nat)
+    → k ≤ totalLanes
+    → i < totalLanes
+    → (totalRuns totalLanes k i ≡ one)
+      × (i < k → resumeRuns totalLanes k i ≡ zero)
+      × (k ≤ i → (preCrashRuns k i ≡ zero) × (resumeRuns totalLanes k i ≡ one))
+theorem4_crash_recovery_exact_once totalLanes k i _ hi =
+  let ht = ltb_true_of_lt i totalLanes hi in
+  (exact_once_split (ltb i k) (ltb i totalLanes) ht,
+   λ hik. cond_true (ltb i k) zero (cond (ltb i totalLanes) one zero) (ltb_true_of_lt i k hik),
+   λ hki.
+     let hfalse = ltb_false_of_le i k hki in
+     (cond_false (ltb i k) one zero hfalse,
+      cond_false (ltb i k) zero (cond (ltb i totalLanes) one zero) hfalse
+      ∙ cond_true (ltb i totalLanes) one zero ht))
+
+-- ============================================================================
+-- Section 4: Admission Gate Soundness (src/config.ts & lanes/*.ts)
+--   Theorem 5: admittedDraftPr => testsPassed && qualityGateOk && !autoMerge
+-- ============================================================================
+
+pub data QualityGate : Type 0 where
+  QG_OK : QualityGate
+  QG_WARN : QualityGate
+  QG_ERROR : QualityGate
+
+abbrev pub isQualityGateOk : QualityGate → Bool
+isQualityGateOk QG_OK = true
+isQualityGateOk QG_WARN = false
+isQualityGateOk QG_ERROR = false
+
+pub isQualityGateOk_true : (q : QualityGate) → isQualityGateOk q ≡ true → q ≡ QG_OK
+isQualityGateOk_true QG_OK _ = refl
+isQualityGateOk_true QG_WARN h = absurd (false≢true h)
+isQualityGateOk_true QG_ERROR h = absurd (false≢true h)
+
+pub record AdmissionInput : Type 0 where
+  pub testsPassed : Bool
+  pub qualityGate : QualityGate
+  pub openDraftPrOnly : Bool
+  pub autoMerge : Bool
+  pub guardrailAllowed : Bool
+
+abbrev pub admittedDraftPr : AdmissionInput → Bool
+admittedDraftPr a =
+  a.testsPassed
+  && (isQualityGateOk a.qualityGate
+      && (a.openDraftPrOnly
+          && (not a.autoMerge && a.guardrailAllowed)))
+
+-- THEOREM 5: Admission Gate Soundness
+-- Any admitted draft PR MUST have passed tests, SonarQube Quality Gate OK,
+-- draft-only enabled, autoMerge = false, and guardrails allowed.
+pub theorem5_admission_gate_soundness :
+    (a : AdmissionInput)
+    → admittedDraftPr a ≡ true
+    → (a.testsPassed ≡ true)
+      × (a.qualityGate ≡ QG_OK)
+      × (a.autoMerge ≡ false)
+      × (a.openDraftPrOnly ≡ true)
+      × (a.guardrailAllowed ≡ true)
+theorem5_admission_gate_soundness a hadmit =
+  let p1 = and_true_both a.testsPassed _ hadmit in
+  let p2 = and_true_both (isQualityGateOk a.qualityGate) _ p1.1 in
+  let p3 = and_true_both a.openDraftPrOnly _ p2.1 in
+  let p4 = and_true_both (not a.autoMerge) a.guardrailAllowed p3.1 in
+  (p1.0,
+   isQualityGateOk_true a.qualityGate p2.0,
+   not_true_implies_false a.autoMerge p4.0,
+   p3.0,
+   p4.1)
+
+-- ============================================================================
+-- Section 5: Budget & Iteration Termination (src/config.ts & orchestrator.ts)
+--   Theorem 6: spend ≤ maxBudget is preserved inductively, and the bounded
+--              iteration ranking measure strictly decreases on every step.
+-- ============================================================================
+
+pub record ShiftBudgetState : Type 0 where
+  pub spend : Nat
+  pub maxBudget : Nat
+  pub iter : Nat
+  pub maxIters : Nat
+
+abbrev pub WithinBounds : ShiftBudgetState → Type 0
+WithinBounds s = (s.spend ≤ s.maxBudget) × (s.iter ≤ s.maxIters)
+
+abbrev pub remainingSteps : ShiftBudgetState → Nat
+remainingSteps s = s.maxIters - s.iter
+
+abbrev pub canStep : ShiftBudgetState → Nat → Bool
+canStep s cost = leb (s.spend + cost) s.maxBudget && ltb s.iter s.maxIters
+
+abbrev pub stepShift : ShiftBudgetState → Nat → ShiftBudgetState
+stepShift s cost =
+  cond (canStep s cost)
+    (record {
+      spend = s.spend + cost;
+      maxBudget = s.maxBudget;
+      iter = suc s.iter;
+      maxIters = s.maxIters
+    })
+    s
+
+pub step_bounds_split :
+    (s : ShiftBudgetState) (cost : Nat) (b : Bool)
+    → canStep s cost ≡ b
+    → WithinBounds s
+    → WithinBounds
+        (cond b
+          (record {
+            spend = s.spend + cost;
+            maxBudget = s.maxBudget;
+            iter = suc s.iter;
+            maxIters = s.maxIters
+          })
+          s)
+step_bounds_split s cost true hcan _ =
+  let p = and_true_both (leb (s.spend + cost) s.maxBudget) (ltb s.iter s.maxIters) hcan in
+  (le_of_leb_true (s.spend + cost) s.maxBudget p.0,
+   lt_of_ltb_true s.iter s.maxIters p.1)
+step_bounds_split s cost false _ hbounds = hbounds
+
+pub step_measure_split :
+    (s : ShiftBudgetState) (cost : Nat) (b : Bool)
+    → canStep s cost ≡ b
+    → b ≡ true
+    → remainingSteps
+        (cond b
+          (record {
+            spend = s.spend + cost;
+            maxBudget = s.maxBudget;
+            iter = suc s.iter;
+            maxIters = s.maxIters
+          })
+          s)
+      < remainingSteps s
+step_measure_split s cost true hcan _ =
+  let p = and_true_both (leb (s.spend + cost) s.maxBudget) (ltb s.iter s.maxIters) hcan in
+  sub_suc_lt_sub s.maxIters s.iter (lt_of_ltb_true s.iter s.maxIters p.1)
+step_measure_split s cost false _ hb = absurd (false≢true hb)
+
+-- THEOREM 6: Budget & Iteration Termination
+-- 1. Every guarded step preserves `spend ≤ maxBudget` and `iter ≤ maxIters`.
+-- 2. Whenever a step executes (`canStep s cost = true`), the natural-number
+--    termination measure `remainingSteps` strictly decreases (`remainingSteps next < remainingSteps s`).
+pub theorem6_budget_and_iteration_termination :
+    (s : ShiftBudgetState) (cost : Nat)
+    → WithinBounds s
+    → WithinBounds (stepShift s cost)
+      × (canStep s cost ≡ true → remainingSteps (stepShift s cost) < remainingSteps s)
+theorem6_budget_and_iteration_termination s cost hbounds =
+  (step_bounds_split s cost (canStep s cost) refl hbounds,
+   λ hcan. step_measure_split s cost (canStep s cost) refl hcan)

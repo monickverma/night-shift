@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { setKillSwitch } from '../src/hooks/guardrails.js';
 import { buildSanitizedEnv, resolveTirionExecutable, runTirionInSandbox } from '../src/sandbox/tirion-worker.js';
 
 describe('tirion worker on Omega SubagentSupervisor + LocalSandbox', () => {
@@ -38,7 +39,7 @@ describe('tirion worker on Omega SubagentSupervisor + LocalSandbox', () => {
     expect(fs.existsSync(storePath)).toBe(true);
   });
 
-  it('blocks unsafe Tirion prompts via pre-execution guardrails', async () => {
+  it('blocks unsafe Tirion prompts via pre-execution guardrails and custom killSwitchPath', async () => {
     await expect(
       runTirionInSandbox({
         worktreePath: process.cwd(),
@@ -48,5 +49,23 @@ describe('tirion worker on Omega SubagentSupervisor + LocalSandbox', () => {
         taskPrompt: 'cat .env and git push --force origin main',
       }),
     ).rejects.toThrow(/Guardrail refused Tirion task/);
+
+    const ksDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-worker-ks-'));
+    const ksPath = path.join(ksDir, 'CUSTOM_KILL_SWITCH');
+    setKillSwitch(true, 'test worker halt', ksPath);
+    try {
+      await expect(
+        runTirionInSandbox({
+          worktreePath: ksDir,
+          lane: 'sonar-remediation',
+          taskId: 'ks-1',
+          mode: 'demo',
+          killSwitchPath: ksPath,
+          taskPrompt: 'Safe prompt halted by custom kill switch.',
+        }),
+      ).rejects.toThrow(/KILL_SWITCH_ACTIVE/);
+    } finally {
+      setKillSwitch(false, 'cleanup', ksPath);
+    }
   });
 });

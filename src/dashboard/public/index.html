@@ -20,6 +20,7 @@
       <div class="header-controls">
         <span id="mode-badge" class="badge badge-neutral">DEMO</span>
         <span id="quality-gate-badge" class="badge badge-ok">SONAR GATE: OK</span>
+        <span id="formal-proofs-badge" class="badge badge-neutral">PROOFS: PENDING</span>
         <a class="btn btn-secondary" href="/report" target="_blank" rel="noopener noreferrer">Morning Briefing</a>
         <button id="kill-switch-toggle" class="btn btn-danger" type="button" aria-pressed="false">Kill Switch: OFF</button>
       </div>
@@ -70,6 +71,14 @@
           <div id="loop-inspector" class="inspector-body">
             <p class="empty-state">Select any task card from the 4-lane matrix to inspect its Plan &rarr; Execute &rarr; Guardrail &rarr; Verify loop and diff.</p>
           </div>
+        </section>
+
+        <section class="panel" id="formal-proofs-panel" aria-labelledby="proofs-heading">
+          <div class="panel-head">
+            <h2 id="proofs-heading">Formal Verification &amp; AnTT Proofs</h2>
+            <span class="mono-dim" id="proofs-status-pill">Pending</span>
+          </div>
+          <div id="formal-proofs-feed" class="feed-list"></div>
         </section>
 
         <section class="panel" aria-labelledby="hooks-heading">

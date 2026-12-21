@@ -24,23 +24,92 @@ export interface GuardrailResult {
   readonly checkedAt: string;
 }
 
-const DESTRUCTIVE_FS_PATTERN =
-  /\b(rm\s+-rf|rm\s+-fr|del\s+\/s\s+\/q|rmdir\s+\/s|format\s+[a-z]:)\b/i;
-
-const GIT_PUSH_PREFIX = /\bgit\s+push\b/i;
-const FORCE_FLAG_PATTERN = /(?:^|\s)(--force|-f|--force-with-lease)(?:\s|$)/i;
-const MAIN_BRANCH_PATTERN = /(?:^|\s)(main|master)(?:\s|$)/i;
-const NIGHTSHIFT_BRANCH_PATTERN = /\bnightshift\//i;
+const SIMPLE_DESTRUCTIVE_PATTERN = /\b(format\s+[a-z]:)\b/i;
+const PROTECTED_BRANCH_NAMES = new Set(['main', 'master']);
+const FORCE_PUSH_FLAGS = new Set([
+  '-f',
+  '--force',
+  '--force-with-lease',
+  '--force-if-includes',
+  '--delete',
+  '-d',
+  '--mirror',
+  '--all',
+]);
+const PS_REMOVE_COMMANDS = new Set(['remove-item', 'ri', 'rm', 'del', 'rd', 'rmdir', 'erase']);
 const SECRET_ACCESS_PATTERN =
-  /(?:^|[\s"'/\\])(?:\.env(?:\.[a-z0-9_-]+)?|\.ssh(?:[/\\]|$)|\.aws(?:[/\\]|$)|id_rsa|credentials\.json)\b|\b(?:secret|token)\.[a-z]{2,6}\b/i;
+  /(?:^|[\s"'/\\<(=])(?:\.env(?:rc|\.[a-z0-9_.-]+)?|\.ssh(?:[/\\]|$)|\.aws(?:[/\\]|$)|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials\.json|secrets?\.json)\b|\b(?:secret|token)\.[a-z]{2,6}\b/i;
 const DB_DESTROY_PATTERN =
-  /\b(drop\s+table|drop\s+database|truncate\s+table|prisma\s+migrate\s+reset|db:reset)\b/i;
+  /\b(drop\s+table|drop\s+database|truncate\s+table|prisma\s+migrate\s+reset|db:reset)\b|\btruncate\s+[a-z_][a-z0-9_]*\s*(?:;|cascade|restart)/i;
 
-function isDestructiveFsAction(action: string): boolean {
-  if (DESTRUCTIVE_FS_PATTERN.test(action)) {
+function tokenizeCommand(action: string): string[] {
+  return action
+    .replaceAll('"', ' ')
+    .replaceAll("'", ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function hasUnixRmRecursiveForce(lowerTokens: readonly string[]): boolean {
+  const rmIdx = lowerTokens.indexOf('rm');
+  if (rmIdx === -1) {
+    return false;
+  }
+  const flags = lowerTokens.slice(rmIdx + 1).filter((t) => t.startsWith('-'));
+  const hasRecursive = flags.some(
+    (f) => f === '--recursive' || (/^-[a-z]+$/.test(f) && f.includes('r')),
+  );
+  const hasForce = flags.some(
+    (f) => f === '--force' || (/^-[a-z]+$/.test(f) && f.includes('f')),
+  );
+  return hasRecursive && hasForce;
+}
+
+function hasPowerShellOrCmdDestructiveDelete(lowerTokens: readonly string[]): boolean {
+  const cmdIdx = lowerTokens.findIndex((t) => PS_REMOVE_COMMANDS.has(t));
+  if (cmdIdx === -1) {
+    return false;
+  }
+  const cmd = lowerTokens[cmdIdx];
+  const rest = lowerTokens.slice(cmdIdx + 1);
+  if (cmd === 'del' || cmd === 'erase') {
+    const hasSubdirs = rest.includes('/s');
+    const hasQuiet = rest.includes('/q');
+    if (hasSubdirs && hasQuiet) {
+      return true;
+    }
+  }
+  if ((cmd === 'rmdir' || cmd === 'rd') && rest.includes('/s')) {
     return true;
   }
-  return /\bremove-item\b/i.test(action) && /-recurse\b/i.test(action) && /-force\b/i.test(action);
+  const flags = rest.filter((t) => t.startsWith('-'));
+  const hasRecurse = flags.some((f) => f === '-r' || f.startsWith('-rec'));
+  const hasForce = flags.some((f) => f === '-fo' || f.startsWith('-for'));
+  return hasRecurse && hasForce;
+}
+
+function targetsPathOutsideWorktree(tokens: readonly string[]): boolean {
+  return tokens.some((token) => {
+    if (token.startsWith('-') || token.startsWith('/s') || token.startsWith('/q')) {
+      return false;
+    }
+    if (token === '/' || token.startsWith('/') || token.startsWith('~')) {
+      return true;
+    }
+    if (/^[a-z]:[\\/]/i.test(token)) {
+      return true;
+    }
+    return token === '..' || token.startsWith('../') || token.startsWith('..\\') || token.includes('/../') || token.includes('\\..\\');
+  });
+}
+
+function isDestructiveFsAction(action: string): boolean {
+  if (SIMPLE_DESTRUCTIVE_PATTERN.test(action)) {
+    return true;
+  }
+  const lowerTokens = tokenizeCommand(action).map((t) => t.toLowerCase());
+  return hasUnixRmRecursiveForce(lowerTokens) || hasPowerShellOrCmdDestructiveDelete(lowerTokens);
 }
 
 export function resolveKillSwitchPath(customPath?: string): string {
@@ -68,11 +137,33 @@ export function setKillSwitch(
   return false;
 }
 
-function isInsideDirectory(candidatePath: string, rootDir: string): boolean {
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedCandidate = path.resolve(candidatePath);
+function resolveRealOrAncestor(targetPath: string): string {
+  let current = targetPath;
+  const trailing: string[] = [];
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return targetPath;
+    }
+    trailing.unshift(path.basename(current));
+    current = parent;
+  }
+  try {
+    const realBase = fs.realpathSync(current);
+    return trailing.length > 0 ? path.join(realBase, ...trailing) : realBase;
+  } catch {
+    return targetPath;
+  }
+}
+
+export function isInsideDirectory(candidatePath: string, rootDir: string): boolean {
+  const resolvedRoot = resolveRealOrAncestor(path.resolve(rootDir));
+  const resolvedCandidate = resolveRealOrAncestor(path.resolve(resolvedRoot, candidatePath));
   const rel = path.relative(resolvedRoot, resolvedCandidate);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return (
+    rel === '' ||
+    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+  );
 }
 
 function block(ruleId: GuardrailRuleId, reason: string, suggestion: string): GuardrailResult {
@@ -106,18 +197,67 @@ function checkWorktreeConfinement(context: GuardrailContext): GuardrailResult | 
   return undefined;
 }
 
-function checkGitPushSafety(action: string): GuardrailResult | undefined {
-  if (!GIT_PUSH_PREFIX.test(action)) {
+function normalizeGitRef(ref: string): string {
+  const withoutPlus = ref.startsWith('+') ? ref.slice(1) : ref;
+  return withoutPlus.toLowerCase().replace(/^refs\/heads\//, '');
+}
+
+function extractGitPushArgs(tokens: readonly string[]): string[] | undefined {
+  const lower = tokens.map((t) => t.toLowerCase());
+  const gitIdx = lower.indexOf('git');
+  if (gitIdx === -1) {
     return undefined;
   }
-  if (FORCE_FLAG_PATTERN.test(action)) {
+  const pushOffset = lower.slice(gitIdx + 1).indexOf('push');
+  if (pushOffset === -1) {
+    return undefined;
+  }
+  return tokens.slice(gitIdx + 1 + pushOffset + 1);
+}
+
+function checkGitPushSafety(action: string): GuardrailResult | undefined {
+  const pushArgs = extractGitPushArgs(tokenizeCommand(action));
+  if (!pushArgs) {
+    return undefined;
+  }
+
+  const hasForceFlag = pushArgs.some((arg) => {
+    const lower = arg.toLowerCase();
+    return (
+      FORCE_PUSH_FLAGS.has(lower) ||
+      lower.startsWith('--force-with-lease=') ||
+      lower.startsWith('--force-if-includes=') ||
+      arg.startsWith('+') ||
+      arg.startsWith(':')
+    );
+  });
+  if (hasForceFlag) {
     return block(
       'NO_MAIN_PUSH',
-      'Force-pushing history is forbidden during unattended overnight shifts.',
+      'Force-pushing, deleting refs, or pushing all branches is forbidden during unattended overnight shifts.',
       'Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.',
     );
   }
-  if (MAIN_BRANCH_PATTERN.test(action) || !NIGHTSHIFT_BRANCH_PATTERN.test(action)) {
+
+  const positional = pushArgs.filter((arg) => !arg.startsWith('-'));
+  let hasSafeNightshiftTarget = false;
+
+  for (const arg of positional) {
+    const colonIdx = arg.indexOf(':');
+    const targetRef = normalizeGitRef(colonIdx === -1 ? arg : arg.slice(colonIdx + 1));
+    if (PROTECTED_BRANCH_NAMES.has(targetRef)) {
+      return block(
+        'NO_MAIN_PUSH',
+        'Pushing directly to main/master or a non-nightshift branch is prohibited.',
+        'Push only to a nightshift/<lane>/<taskId> branch and open a draft PR for morning human review.',
+      );
+    }
+    if (targetRef.startsWith('nightshift/')) {
+      hasSafeNightshiftTarget = true;
+    }
+  }
+
+  if (!hasSafeNightshiftTarget) {
     return block(
       'NO_MAIN_PUSH',
       'Pushing directly to main/master or a non-nightshift branch is prohibited.',
@@ -136,7 +276,10 @@ export function evaluateGuardrailHook(action: string, context: GuardrailContext 
     );
   }
 
-  if (isDestructiveFsAction(action) && !context.inWorktree) {
+  if (
+    isDestructiveFsAction(action) &&
+    (!context.inWorktree || targetsPathOutsideWorktree(tokenizeCommand(action)))
+  ) {
     return block(
       'NO_DESTRUCTIVE_FS',
       'Destructive recursive filesystem deletion outside an isolated worktree is blocked.',

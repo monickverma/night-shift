@@ -3,9 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ShiftLogger, logHuman, logJson } from '../src/logging/shift-logger.js';
+import { SonarClient } from '../src/sonar/client.js';
 import { loadAdvisories, parseNpmAuditJson } from '../src/workflows/lanes/dep-cve-upgrade.js';
-import { runLiveVitestStressCheck } from '../src/workflows/lanes/flaky-coverage.js';
+import { runFlakyCoverageLane, runLiveVitestStressCheck } from '../src/workflows/lanes/flaky-coverage.js';
 import { loadIssues, parseGitHubIssuesJson } from '../src/workflows/lanes/issue-to-pr.js';
+import { runSonarRemediationLane } from '../src/workflows/lanes/sonar-remediation.js';
 
 describe('live lane parsers and ShiftLogger', () => {
   it('parses npm audit JSON advisories including severity and semver-major flags', () => {
@@ -83,5 +85,70 @@ describe('live lane parsers and ShiftLogger', () => {
     });
     expect(flaky.passedRuns).toBe(2);
     expect(flaky.lastError).toContain('intermittent timeout');
+  });
+
+  it('preserves multiline messages and literal JSON markers in ShiftLogger and logs live loader warnings', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-log-edge-'));
+    const logPath = path.join(dir, 'edge.log');
+    const logger = new ShiftLogger(logPath);
+
+    logger.subscribe(() => {
+      throw new Error('broken listener should not crash logger');
+    });
+    logger.info('multiline_evt', 'line1\nline2 | JSON=fake');
+
+    const entries = logger.readEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].event).toBe('multiline_evt');
+    expect(entries[0].message).toContain('line1\nline2 | JSON=fake');
+
+    // Live loaders should log structured warnings instead of silently swallowing errors
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-live-warn-'));
+    expect(loadAdvisories(emptyDir, 'live', emptyDir, logger)).toEqual([]);
+    expect(loadIssues(emptyDir, 'live', emptyDir, logger)).toEqual([]);
+    const afterWarnings = logger.readEntries();
+    expect(afterWarnings.some((e) => e.event === 'npm_audit_failed' || e.event === 'gh_issues_load_failed')).toBe(true);
+  });
+
+  it('refuses to mutate checkout in live mode when isolated worktree creation fails', async () => {
+    const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-nongit-'));
+    const srcDir = path.join(nonGitDir, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(srcDir, 'vuln.ts'),
+      "import crypto from 'node:crypto';\nexport const h = (x: string) => crypto.createHash('md5').update(x).digest('hex');\n",
+      'utf8',
+    );
+    const logger = new ShiftLogger(path.join(nonGitDir, 'shift.log'));
+    const ctx = {
+      shiftId: 'shift-live-guard',
+      mode: 'live' as const,
+      targetDir: nonGitDir,
+      repoRoot: nonGitDir,
+      worktreeRoot: path.join(nonGitDir, 'wt'),
+      checkpointDir: path.join(nonGitDir, 'cp'),
+      logger,
+      sonarClient: new SonarClient({ token: '' }),
+      tirionCommand: 'tirion',
+      timeoutMs: 10_000,
+    };
+
+    const sonarResults = await runSonarRemediationLane(ctx);
+    expect(sonarResults).toHaveLength(1);
+    expect(sonarResults[0].status).toBe('needs_human');
+    expect(sonarResults[0].prDraft).toBe(false);
+    expect(sonarResults[0].qualityGate).toBe('ERROR');
+
+    const flakyResults = await runFlakyCoverageLane(ctx);
+    expect(flakyResults).toHaveLength(1);
+    expect(flakyResults[0].status).toBe('needs_human');
+    expect(flakyResults[0].prDraft).toBe(false);
+    expect(flakyResults[0].testsPassed).toBe(false);
+
+    // Clean directory with 0 Sonar issues returns clean passed result with prDraft=false
+    const cleanDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-clean-'));
+    const cleanResults = await runSonarRemediationLane({ ...ctx, mode: 'demo', targetDir: cleanDir });
+    expect(cleanResults[0].status).toBe('passed');
+    expect(cleanResults[0].prDraft).toBe(false);
   });
 });

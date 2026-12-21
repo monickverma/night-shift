@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   CrashRecoveryEvent,
+  FormalVerificationSummary,
   HookInterception,
   LaneTaskResult,
   ShiftState,
@@ -62,6 +63,16 @@ export function buildStandupAudioScript(state: ShiftState): string {
   if (resumed > 0) {
     parts.push(
       `Crash recovery also passed: after a mid-shift kill, Omega resumed from disk checkpoints and skipped ${resumed} already-finished lanes with zero repeated work.`,
+    );
+  }
+  const fv = state.formalVerification;
+  if (fv?.modelCheckPassed) {
+    const anttNote =
+      fv.anttProofStatus === 'verified'
+        ? ` and ${fv.anttTheoremsProved} machine-checked AnTT theorems proved`
+        : '';
+    parts.push(
+      `Formal verification also passed: exhaustive model checking explored ${fv.statesExplored.toLocaleString('en-US')} reachable states with zero counterexamples, caught ${fv.plantedBugsCaught} of ${fv.plantedBugsTotal} planted bugs${anttNote}.`,
     );
   }
   parts.push('All changes sit safely on draft branches waiting for your merge click.');
@@ -145,6 +156,83 @@ function renderHooksHtml(interceptions: readonly HookInterception[]): string {
       </article>`,
     )
     .join('');
+}
+
+function formatAnTTProgress(fv: FormalVerificationSummary): string {
+  if (fv.anttProofStatus === 'verified') {
+    const denom = Math.max(6, fv.anttTheoremsProved);
+    return `${fv.anttTheoremsProved}/${denom} proved`;
+  }
+  return `Pending (${fv.anttTheoremsProved}/6 proved)`;
+}
+
+function renderFormalVerificationHtml(fv?: FormalVerificationSummary): string {
+  if (!fv) {
+    return '<p class="empty-note">Formal verification summary not attached to this shift. Run <code>npm run verify-proofs</code> to execute the exhaustive model checker and AnTT proof verifier.</p>';
+  }
+  const modelBadgeClass = fv.modelCheckPassed && fv.counterexamplesCount === 0 ? 'badge-ok' : 'badge-danger';
+  const modelStatusLabel = fv.modelCheckPassed ? 'VERIFIED' : 'FAILED';
+  const bugBadgeClass = fv.plantedBugsCaught === fv.plantedBugsTotal ? 'badge-ok' : 'badge-danger';
+  const anttBadgeClass = fv.anttProofStatus === 'verified' ? 'badge-ok' : 'badge-warn';
+  const anttLabel = formatAnTTProgress(fv);
+  const receiptRow = fv.anttReceiptHash
+    ? `<p class="detail-line"><strong>AnTT Receipt SHA-256:</strong> <code>${escapeHtml(fv.anttReceiptHash)}</code></p>`
+    : '';
+
+  return `
+    <div class="card-grid">
+      <article class="card proof-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">EXHAUSTIVE BFS MODEL CHECKER</span>
+            <h3>${escapeHtml(fv.statesExplored.toLocaleString('en-US'))} Reachable States &bull; ${escapeHtml(fv.transitionsChecked.toLocaleString('en-US'))} Transitions</h3>
+          </div>
+          <span class="badge ${modelBadgeClass}">${escapeHtml(modelStatusLabel)}</span>
+        </div>
+        <div class="meta-row">
+          <span>Invariants: <strong>${fv.invariantsPassed}/${fv.invariantsTotal} passed</strong></span>
+          <span>Counterexamples: <strong>${fv.counterexamplesCount}</strong></span>
+          <span>Checked: <strong>${escapeHtml(fv.checkedAt)}</strong></span>
+        </div>
+      </article>
+      <article class="card proof-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">MUTATION SELF-TEST</span>
+            <h3>Planted-Bug Mutation Proof</h3>
+          </div>
+          <span class="badge ${bugBadgeClass}">${fv.plantedBugsCaught}/${fv.plantedBugsTotal} caught</span>
+        </div>
+        <p class="detail-line">Injects 4 concrete protocol bugs (shared-object early free, missing checkpoint dedup, kill-switch bypass, unverified PR admission) and proves the checker produces minimal counterexamples for every mutant.</p>
+      </article>
+      <article class="card proof-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">ANTHROPIC RATTLE + ANTT</span>
+            <h3>Machine-Checked Cubical Theorem Proofs</h3>
+          </div>
+          <span class="badge ${anttBadgeClass}">${escapeHtml(anttLabel)}</span>
+        </div>
+        <p class="detail-line">Status: <strong>${escapeHtml(fv.anttProofStatus)}</strong> &bull; Formal specifications in <code>verification/rattle/theorems.antt</code> and <code>nightshift_kernel.rtl</code>.</p>
+        ${receiptRow}
+      </article>
+    </div>`;
+}
+
+function appendFormalVerificationMarkdown(lines: string[], fv?: FormalVerificationSummary): void {
+  lines.push('', '## Formal Mathematical Proofs & Exhaustive Model Check', '');
+  if (!fv) {
+    lines.push('- Not attached to this shift. Run `npm run verify-proofs` to verify all invariants.');
+    return;
+  }
+  const anttLabel = formatAnTTProgress(fv);
+  lines.push(
+    '| Proof Layer | Result | Details |',
+    '| --- | --- | --- |',
+    `| Exhaustive BFS Model Check | **${fv.modelCheckPassed ? 'PASS' : 'FAIL'}** | ${fv.statesExplored.toLocaleString('en-US')} reachable states, ${fv.transitionsChecked.toLocaleString('en-US')} transitions, ${fv.invariantsPassed}/${fv.invariantsTotal} invariants, \`${fv.counterexamplesCount}\` counterexamples |`,
+    `| Planted-Bug Mutation Proof | **${fv.plantedBugsCaught}/${fv.plantedBugsTotal} caught** | Confirms checker catches shared-resource early free, checkpoint dedup, kill-switch bypass, and unverified PR admission |`,
+    `| Anthropic Rattle + AnTT Proofs | **${anttLabel}** | Status: \`${fv.anttProofStatus}\`${fv.anttReceiptHash ? ` (SHA-256: \`${fv.anttReceiptHash.slice(0, 16)}...\`)` : ''} |`,
+  );
 }
 
 function renderCrashAuditHtml(events: readonly CrashRecoveryEvent[]): string {
@@ -248,6 +336,7 @@ export function renderMorningBriefingHtml(state: ShiftState, standupScript: stri
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.15rem 1.25rem; }
     .honest-card { border-left: 3px solid var(--danger); }
     .hook-card { border-left: 3px solid var(--accent); }
+    .proof-card { border-left: 3px solid var(--ok); }
     .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap; }
     .lane-tag { font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem; color: var(--accent); }
     .badge { font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem; padding: 0.2rem 0.55rem; border-radius: 999px; text-transform: uppercase; border: 1px solid var(--border); }
@@ -339,6 +428,11 @@ export function renderMorningBriefingHtml(state: ShiftState, standupScript: stri
       <h2>Crash &amp; Recovery Audit (Omega Disk Checkpoints)</h2>
       <p class="subtitle">Steps skipped on resume (0 repeated finished work): <strong>${state.skippedOnResumeSteps.length > 0 ? escapeHtml(state.skippedOnResumeSteps.join(', ')) : 'None (uninterrupted shift)'}</strong></p>
       ${renderCrashAuditHtml(state.crashRecoveryEvents)}
+    </section>
+
+    <section>
+      <h2>Formal Mathematical Proofs &amp; Exhaustive Model Check</h2>
+      ${renderFormalVerificationHtml(state.formalVerification)}
     </section>
   </main>
 
@@ -442,6 +536,8 @@ export function renderMorningBriefingMarkdown(state: ShiftState, standupScript: 
   for (const ev of state.crashRecoveryEvents) {
     lines.push(`- \`${ev.timestamp}\` [${ev.kind}] S${ev.superstep}/${ev.stepId}: ${ev.detail}`);
   }
+
+  appendFormalVerificationMarkdown(lines, state.formalVerification);
 
   return `${lines.join('\n')}\n`;
 }

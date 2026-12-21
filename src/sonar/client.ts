@@ -28,9 +28,15 @@ export interface SonarClientConfig {
   readonly token?: string;
   readonly projectKey?: string;
   readonly organization?: string;
+  readonly timeoutMs?: number;
 }
 
 interface SonarApiIssuesResponse {
+  readonly paging?: {
+    readonly pageIndex: number;
+    readonly pageSize: number;
+    readonly total: number;
+  };
   readonly issues?: readonly {
     readonly key: string;
     readonly rule: string;
@@ -109,7 +115,7 @@ function scanFileForStaticIssues(filePath: string, rootDir: string): SonarIssue[
         message: 'Weak cryptographic hash (MD5) detected; migrate to SHA-256 or scrypt.',
       });
     }
-    if (/==\s*[^=]/.test(line) && !/===/.test(line) && !/!==/.test(line)) {
+    if (/(?<![=!])==(?!=)/.test(line)) {
       found.push({
         key: `${rel}:${lineNo}:S1440`,
         rule: 'typescript:S1440',
@@ -161,63 +167,109 @@ export function summarizeSonarMetrics(
     else codeSmells += 1;
   }
 
+  const safeCoverage = Number.isFinite(coveragePercent)
+    ? Math.min(100, Math.max(0, Number(coveragePercent.toFixed(2))))
+    : 0;
+
   const hasBlockerOrCritical = issues.some(
     (issue) => issue.severity === 'BLOCKER' || issue.severity === 'CRITICAL',
   );
   const qualityGate: QualityGateStatus =
-    hasBlockerOrCritical || bugs > 0 || vulnerabilities > 0 || coveragePercent < 80 ? 'ERROR' : 'OK';
+    hasBlockerOrCritical || bugs > 0 || vulnerabilities > 0 || securityHotspots > 0 || safeCoverage < 80
+      ? 'ERROR'
+      : 'OK';
 
   return {
     bugs,
     vulnerabilities,
     securityHotspots,
     codeSmells,
-    coveragePercent,
+    coveragePercent: safeCoverage,
     qualityGate,
   };
 }
+
+const DEFAULT_SONAR_TIMEOUT_MS = 15_000;
+const SONAR_ISSUES_PAGE_SIZE = 100;
+const SONAR_ISSUES_MAX_PAGES = 10;
 
 export class SonarClient {
   private readonly hostUrl: string;
   private readonly token: string;
   private readonly projectKey: string;
   private readonly organization: string;
+  private readonly timeoutMs: number;
 
   constructor(config: SonarClientConfig = {}) {
     this.hostUrl = (config.hostUrl ?? process.env.SONAR_HOST_URL ?? 'https://sonarcloud.io').replace(/\/$/, '');
     this.token = config.token ?? process.env.SONAR_TOKEN ?? '';
     this.projectKey = config.projectKey ?? process.env.SONAR_PROJECT_KEY ?? 'monickverma_night-shift';
     this.organization = config.organization ?? process.env.SONAR_ORGANIZATION ?? 'monickverma';
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_SONAR_TIMEOUT_MS;
   }
 
   hasLiveCredentials(): boolean {
     return this.token.trim().length > 0;
   }
 
-  async fetchIssues(targetDir?: string): Promise<SonarIssue[]> {
-    if (!this.hasLiveCredentials()) {
-      return targetDir ? scanLocalSonarIssues(targetDir) : [];
+  private async fetchJson<T>(url: URL, label: string): Promise<T> {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        headers: buildAuthHeaders(this.token),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        throw new Error(`SonarQube API ${label} request timed out after ${this.timeoutMs}ms`);
+      }
+      throw new Error(
+        `SonarQube API ${label} request failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
+    if (!response.ok) {
+      throw new Error(`SonarQube API ${label} request failed with HTTP ${response.status}`);
+    }
+    return (await response.json()) as T;
+  }
+
+  private async fetchIssuesPage(page: number): Promise<SonarApiIssuesResponse> {
     const url = new URL(`${this.hostUrl}/api/issues/search`);
     url.searchParams.set('componentKeys', this.projectKey);
     url.searchParams.set('organization', this.organization);
     url.searchParams.set('resolved', 'false');
-    url.searchParams.set('ps', '50');
+    url.searchParams.set('ps', String(SONAR_ISSUES_PAGE_SIZE));
+    url.searchParams.set('p', String(page));
+    return this.fetchJson<SonarApiIssuesResponse>(url, 'issues');
+  }
 
-    const response = await fetch(url, { headers: buildAuthHeaders(this.token) });
-    if (!response.ok) {
-      throw new Error(`SonarQube API issues request failed with HTTP ${response.status}`);
+  async fetchIssues(targetDir?: string): Promise<SonarIssue[]> {
+    if (!this.hasLiveCredentials()) {
+      return targetDir ? scanLocalSonarIssues(targetDir) : [];
     }
-    const payload = (await response.json()) as SonarApiIssuesResponse;
-    return (payload.issues ?? []).map((item) => ({
-      key: item.key,
-      rule: item.rule,
-      severity: item.severity,
-      type: item.type,
-      component: item.component,
-      line: item.line ?? 1,
-      message: item.message,
-    }));
+
+    const collected: SonarIssue[] = [];
+    for (let page = 1; page <= SONAR_ISSUES_MAX_PAGES; page += 1) {
+      const payload = await this.fetchIssuesPage(page);
+      const rawItems = payload.issues ?? [];
+      for (const item of rawItems) {
+        collected.push({
+          key: item.key,
+          rule: item.rule,
+          severity: item.severity,
+          type: item.type,
+          component: item.component,
+          line: item.line ?? 1,
+          message: item.message,
+        });
+      }
+      const total = payload.paging?.total ?? collected.length;
+      if (rawItems.length === 0 || collected.length >= total) {
+        break;
+      }
+    }
+    return collected;
   }
 
   async fetchQualityGate(targetDir?: string, coveragePercent = 85): Promise<SonarQualityGateResult> {
@@ -231,7 +283,7 @@ export class SonarClient {
         conditions: [
           { metricKey: 'vulnerabilities', status: snapshot.vulnerabilities === 0 ? 'OK' : 'ERROR', actualValue: String(snapshot.vulnerabilities) },
           { metricKey: 'security_hotspots', status: snapshot.securityHotspots === 0 ? 'OK' : 'ERROR', actualValue: String(snapshot.securityHotspots) },
-          { metricKey: 'coverage', status: coveragePercent >= 80 ? 'OK' : 'ERROR', actualValue: `${coveragePercent}%` },
+          { metricKey: 'coverage', status: snapshot.coveragePercent >= 80 ? 'OK' : 'ERROR', actualValue: `${snapshot.coveragePercent}%` },
         ],
       };
     }
@@ -239,11 +291,7 @@ export class SonarClient {
     const url = new URL(`${this.hostUrl}/api/qualitygates/project_status`);
     url.searchParams.set('projectKey', this.projectKey);
 
-    const response = await fetch(url, { headers: buildAuthHeaders(this.token) });
-    if (!response.ok) {
-      throw new Error(`SonarQube API quality gate request failed with HTTP ${response.status}`);
-    }
-    const payload = (await response.json()) as SonarApiGateResponse;
+    const payload = await this.fetchJson<SonarApiGateResponse>(url, 'quality gate');
     return {
       status: payload.projectStatus?.status ?? 'ERROR',
       source: 'sonarcloud-api',

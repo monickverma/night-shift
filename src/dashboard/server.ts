@@ -3,12 +3,17 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isKillSwitchActive, setKillSwitch } from '../hooks/guardrails.js';
-import type { ShiftState } from '../types.js';
-import { getLatestStatePath, loadPersistedShift } from '../workflows/orchestrator.js';
+import type { FormalVerificationSummary, ShiftState } from '../types.js';
+import {
+  computeFormalVerificationSummary,
+  getLatestStatePath,
+  loadPersistedShift,
+} from '../workflows/orchestrator.js';
 
 export interface DashboardServerOptions {
   readonly port?: number;
   readonly host?: string;
+  readonly repoRoot?: string;
   readonly checkpointDir?: string;
   readonly reportsDir?: string;
   readonly killSwitchPath?: string;
@@ -38,15 +43,27 @@ function resolvePublicDir(): string {
   return path.resolve(process.cwd(), 'src', 'dashboard', 'public');
 }
 
-function loadCurrentState(checkpointDir: string, killSwitchPath?: string): ShiftState {
+function loadCurrentState(
+  checkpointDir: string,
+  getFallbackVerification: () => FormalVerificationSummary,
+  killSwitchPath?: string,
+): ShiftState {
   const latestPath = getLatestStatePath(checkpointDir);
   if (fs.existsSync(latestPath)) {
     const parsed = JSON.parse(fs.readFileSync(latestPath, 'utf8')) as ShiftState;
-    return { ...parsed, killSwitchActive: isKillSwitchActive(killSwitchPath) };
+    return {
+      ...parsed,
+      formalVerification: parsed.formalVerification ?? getFallbackVerification(),
+      killSwitchActive: isKillSwitchActive(killSwitchPath),
+    };
   }
   const bundle = loadPersistedShift(checkpointDir);
   if (bundle) {
-    return { ...bundle.state, killSwitchActive: isKillSwitchActive(killSwitchPath) };
+    return {
+      ...bundle.state,
+      formalVerification: bundle.state.formalVerification ?? getFallbackVerification(),
+      killSwitchActive: isKillSwitchActive(killSwitchPath),
+    };
   }
   const now = new Date().toISOString();
   return {
@@ -66,6 +83,7 @@ function loadCurrentState(checkpointDir: string, killSwitchPath?: string): Shift
     budgetUsd: 15,
     estimatedDevHoursSaved: 0,
     killSwitchActive: isKillSwitchActive(killSwitchPath),
+    formalVerification: getFallbackVerification(),
   };
 }
 
@@ -102,10 +120,17 @@ function serveSafeStaticFile(reqUrl: string, publicDir: string, res: ServerRespo
 export async function startDashboardServer(options: DashboardServerOptions = {}): Promise<DashboardHandle> {
   const port = options.port ?? Number(process.env.DASHBOARD_PORT ?? 4310);
   const host = options.host ?? '127.0.0.1';
-  const checkpointDir = path.resolve(options.checkpointDir ?? path.join(process.cwd(), '.omega', 'checkpoints'));
-  const reportsDir = path.resolve(options.reportsDir ?? path.join(process.cwd(), 'reports'));
+  const repoRoot = path.resolve(options.repoRoot ?? process.cwd());
+  const checkpointDir = path.resolve(options.checkpointDir ?? path.join(repoRoot, '.omega', 'checkpoints'));
+  const reportsDir = path.resolve(options.reportsDir ?? path.join(repoRoot, 'reports'));
   const publicDir = resolvePublicDir();
   const sseClients = new Set<ServerResponse>();
+  let cachedVerification: FormalVerificationSummary | undefined;
+
+  const getFallbackVerification = (): FormalVerificationSummary => {
+    cachedVerification ??= computeFormalVerificationSummary(repoRoot);
+    return cachedVerification;
+  };
 
   const broadcast = (state: ShiftState): void => {
     const payload = `event: state\ndata: ${JSON.stringify(state)}\n\n`;
@@ -119,7 +144,7 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
     const method = req.method ?? 'GET';
 
     if (method === 'GET' && urlPath === '/api/state') {
-      sendJson(res, 200, loadCurrentState(checkpointDir, options.killSwitchPath));
+      sendJson(res, 200, loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath));
       return;
     }
 
@@ -130,7 +155,9 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
         Connection: 'keep-alive',
       });
       sseClients.add(res);
-      res.write(`event: state\ndata: ${JSON.stringify(loadCurrentState(checkpointDir, options.killSwitchPath))}\n\n`);
+      res.write(
+        `event: state\ndata: ${JSON.stringify(loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath))}\n\n`,
+      );
       req.on('close', () => {
         sseClients.delete(res);
       });
@@ -140,7 +167,7 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
     if (method === 'POST' && urlPath === '/api/kill-switch') {
       const nextActive = !isKillSwitchActive(options.killSwitchPath);
       setKillSwitch(nextActive, 'Toggled via Columbia Fleet Dashboard', options.killSwitchPath);
-      const nextState = loadCurrentState(checkpointDir, options.killSwitchPath);
+      const nextState = loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath);
       broadcast(nextState);
       sendJson(res, 200, { killSwitchActive: nextActive, state: nextState });
       return;
@@ -174,7 +201,7 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
 
   const pollTimer = setInterval(() => {
     if (sseClients.size > 0) {
-      broadcast(loadCurrentState(checkpointDir, options.killSwitchPath));
+      broadcast(loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath));
     }
   }, 2500);
   pollTimer.unref();

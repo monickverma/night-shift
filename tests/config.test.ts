@@ -42,6 +42,15 @@ describe('config', () => {
     expect(() =>
       validateConfig({ ...cfg, authority: { ...cfg.authority, targetBranchPrefix: 'main/' } }),
     ).toThrow(/targetBranchPrefix/i);
+    expect(() =>
+      validateConfig({ ...cfg, authority: { ...cfg.authority, maxBudgetUsd: 0 } }),
+    ).toThrow(/maxBudgetUsd/i);
+    expect(() =>
+      validateConfig({ ...cfg, authority: { ...cfg.authority, maxBudgetUsd: Number.NaN } }),
+    ).toThrow(/maxBudgetUsd/i);
+    expect(() =>
+      validateConfig({ ...cfg, authority: { ...cfg.authority, maxIterationsPerTask: 0 } }),
+    ).toThrow(/maxIterationsPerTask/i);
   });
 
   it('loads .env files cleanly without overriding existing env vars', () => {

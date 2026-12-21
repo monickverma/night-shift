@@ -98,10 +98,85 @@ describe('morning briefing generator', () => {
     expect(html).toContain('Brutally Honest: What Failed or Refused to Touch');
     expect(html).toContain('Almost Went Wrong');
     expect(html).toContain('Crash &amp; Recovery Audit');
+    expect(html).toContain('Formal Mathematical Proofs &amp; Exhaustive Model Check');
+    expect(html).toContain('Formal verification summary not attached');
     expect(html).toContain('&lt;script&gt;');
     expect(html).not.toContain('Remediate <script>');
     expect(md).toContain('NO_MAIN_PUSH');
     expect(md).toContain('NEEDS_HUMAN');
+    expect(md).toContain('## Formal Mathematical Proofs & Exhaustive Model Check');
     expect(json.standupScript).toContain('Good morning');
+  });
+
+  it('renders Formal Verification & AnTT Proofs in HTML, Markdown, and standup script with strict escaping', () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-report-fv-'));
+    const verifiedState: ShiftState = {
+      ...createSampleState(),
+      formalVerification: {
+        checkedAt: '2026-12-21T16:31:00.000Z',
+        modelCheckPassed: true,
+        statesExplored: 15624,
+        transitionsChecked: 120322,
+        invariantsPassed: 6,
+        invariantsTotal: 6,
+        counterexamplesCount: 0,
+        plantedBugsCaught: 4,
+        plantedBugsTotal: 4,
+        anttProofStatus: 'verified',
+        anttTheoremsProved: 6,
+        anttReceiptHash: 'a'.repeat(64) + '<img src=x>',
+      },
+    };
+
+    const artifacts = generateMorningBriefing(verifiedState, outDir);
+    const html = fs.readFileSync(artifacts.htmlPath, 'utf8');
+    const md = fs.readFileSync(artifacts.mdPath, 'utf8');
+
+    expect(html).toContain('15,624 Reachable States');
+    expect(html).toContain('120,322 Transitions');
+    expect(html).toContain('6/6 passed');
+    expect(html).toContain('4/4 caught');
+    expect(html).toContain('6/6 proved');
+    expect(html).toContain('&lt;img src=x&gt;');
+    expect(html).not.toContain('<img src=x>');
+
+    expect(md).toContain('## Formal Mathematical Proofs & Exhaustive Model Check');
+    expect(md).toContain('15,624 reachable states');
+    expect(md).toContain('4/4 caught');
+    expect(md).toContain('6/6 proved');
+
+    expect(artifacts.standupScript).toContain('15,624 reachable states');
+    expect(artifacts.standupScript).toContain('zero counterexamples');
+    expect(artifacts.standupScript).toContain('4 of 4 planted bugs');
+    expect(artifacts.standupScript).toContain('6 machine-checked AnTT theorems proved');
+  });
+
+  it('renders pending AnTT status cleanly when proof receipt is not yet verified', () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-report-pending-'));
+    const pendingState: ShiftState = {
+      ...createSampleState(),
+      formalVerification: {
+        checkedAt: '2026-12-21T16:31:00.000Z',
+        modelCheckPassed: true,
+        statesExplored: 15624,
+        transitionsChecked: 120322,
+        invariantsPassed: 6,
+        invariantsTotal: 6,
+        counterexamplesCount: 0,
+        plantedBugsCaught: 4,
+        plantedBugsTotal: 4,
+        anttProofStatus: 'pending',
+        anttTheoremsProved: 0,
+      },
+    };
+
+    const artifacts = generateMorningBriefing(pendingState, outDir);
+    const html = fs.readFileSync(artifacts.htmlPath, 'utf8');
+    const md = fs.readFileSync(artifacts.mdPath, 'utf8');
+
+    expect(html).toContain('Pending (0/6 proved)');
+    expect(md).toContain('Pending (0/6 proved)');
+    expect(artifacts.standupScript).toContain('15,624 reachable states');
+    expect(artifacts.standupScript).not.toContain('machine-checked AnTT theorems proved');
   });
 });

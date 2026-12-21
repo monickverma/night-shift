@@ -96,6 +96,25 @@ Pass `--live` when `SONAR_TOKEN`, `gh auth login`, and `tirion` provider sign-in
 
 ---
 
+## Formal Mathematical Verification (Rattle + AnTT + Exhaustive Model Checker + `do-not-sabotage`)
+
+Night Shift pairs runtime safety guardrails with formal verification artifacts and adversarial auditing:
+
+- **Exhaustive BFS Model Checker (`src/verification/model-checker.ts`):** Exhaustively explores **15,624 reachable protocol states** and **120,322 transitions** across all 4 lanes, concurrent worktree ref-counting, arbitrary `SIGKILL`/checkpoint resumes, kill-switch arming, and live `evaluateGuardrailHook` adversarial probes — proving **6/6 safety & liveness invariants with 0 counterexamples**.
+- **Planted-Bug Mutation Proof:** Intentionally injects 4 concrete protocol bugs (`shared_resource_early_free`, `missing_checkpoint_dedup`, `kill_switch_bypass`, `unverified_pr_admission`) and verifies the model checker catches **4/4** with minimal counterexample traces.
+- **Anthropic Rattle + AnTT Machine-Checked Proofs (`verification/rattle/`):** Constructive Cartesian Cubical Type Theory theorems (`theorems.antt`) and Rattle contract specifications (`nightshift_kernel.rtl`) with SHA-256 receipt verification (`proof-receipt.json`).
+- **`do-not-sabotage` Adversarial Audit (`docs/DO_NOT_SABOTAGE_AUDIT.md`):** Deep end-to-end audit closing guardrail bypasses, worktree isolation races, budget/kill-switch enforcement gaps, and live-mode admission edge cases.
+
+Run the complete formal verification suite locally in one command:
+
+```powershell
+npm.cmd run verify-proofs
+```
+
+*(On macOS/Linux, run `npm run verify-proofs`.)*
+
+---
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).

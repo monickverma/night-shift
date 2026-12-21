@@ -74,4 +74,81 @@ describe('sonar client and local analyzer', () => {
       fetchMock.mockRestore();
     }
   });
+
+  it('paginates SonarQube Cloud issues, handles HTTP/timeout errors, and clamps invalid coverage', async () => {
+    // NaN coverage must fail closed (0 -> ERROR), and security hotspot must trigger ERROR
+    const nanMetrics = summarizeSonarMetrics([], Number.NaN);
+    expect(nanMetrics.coveragePercent).toBe(0);
+    expect(nanMetrics.qualityGate).toBe('ERROR');
+
+    const hotspotMetrics = summarizeSonarMetrics(
+      [
+        {
+          key: 'HS1',
+          rule: 'typescript:S1523',
+          severity: 'MAJOR',
+          type: 'SECURITY_HOTSPOT',
+          component: 'src/a.ts',
+          line: 1,
+          message: 'Hotspot',
+        },
+      ],
+      95,
+    );
+    expect(hotspotMetrics.qualityGate).toBe('ERROR');
+
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            paging: { pageIndex: 1, pageSize: 1, total: 2 },
+            issues: [
+              {
+                key: 'P1',
+                rule: 'typescript:S1440',
+                severity: 'MAJOR',
+                type: 'CODE_SMELL',
+                component: 'src/a.ts',
+                line: 2,
+                message: 'Page 1',
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            paging: { pageIndex: 2, pageSize: 1, total: 2 },
+            issues: [
+              {
+                key: 'P2',
+                rule: 'typescript:S4790',
+                severity: 'CRITICAL',
+                type: 'VULNERABILITY',
+                component: 'src/b.ts',
+                line: 9,
+                message: 'Page 2',
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response('server error', { status: 503 }))
+      .mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }));
+
+    try {
+      const client = new SonarClient({ token: 'fake-token', timeoutMs: 250 });
+      const paged = await client.fetchIssues();
+      expect(paged.map((i) => i.key)).toEqual(['P1', 'P2']);
+
+      await expect(client.fetchQualityGate()).rejects.toThrow(/HTTP 503/);
+      await expect(client.fetchQualityGate()).rejects.toThrow(/timed out after 250ms/);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

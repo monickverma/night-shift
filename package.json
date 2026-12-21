@@ -14,7 +14,8 @@
     "pull-the-plug": "tsx src/cli.ts pull-the-plug",
     "dashboard": "tsx src/cli.ts dashboard",
     "report": "tsx src/cli.ts report",
-    "overnight": "tsx src/cli.ts overnight"
+    "overnight": "tsx src/cli.ts overnight",
+    "verify-proofs": "tsx src/cli.ts verify-proofs"
   },
   "dependencies": {
     "@future-agi/omega-core": "^1.9.0",

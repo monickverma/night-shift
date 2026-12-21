@@ -17,22 +17,39 @@ export interface NightShiftCrewBundle {
   }) => Promise<void>;
 }
 
+interface PersistedLearningEntry {
+  readonly id: string;
+  readonly lane: string;
+  readonly taskId: string;
+  readonly outcome: string;
+  readonly summary: string;
+  readonly recordedAt: string;
+}
+
+function loadExistingLearnings(memoryFile: string): PersistedLearningEntry[] {
+  if (!fs.existsSync(memoryFile)) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(memoryFile, 'utf8')) as {
+      records?: PersistedLearningEntry[];
+    };
+    return Array.isArray(parsed.records) ? [...parsed.records] : [];
+  } catch {
+    return [];
+  }
+}
+
 export function createNightShiftTeam(options?: {
   readonly memoryPath?: string;
   readonly model?: string;
+  readonly killSwitchPath?: string;
 }): NightShiftCrewBundle {
   const memoryFile = path.resolve(
     options?.memoryPath ?? path.join(process.cwd(), '.omega', 'checkpoints', 'shift-memory.json'),
   );
   const memory = new InMemoryMemoryStore();
-  const persistedEntries: {
-    readonly id: string;
-    readonly lane: string;
-    readonly taskId: string;
-    readonly outcome: string;
-    readonly summary: string;
-    readonly recordedAt: string;
-  }[] = [];
+  const persistedEntries: PersistedLearningEntry[] = loadExistingLearnings(memoryFile);
   const modelName = options?.model ?? 'echo';
 
   const scanSonarTool = tool({
@@ -58,7 +75,10 @@ export function createNightShiftTeam(options?: {
     execute: async (input) => {
       const action = typeof input.action === 'string' ? input.action : '';
       const inWorktree = input.inWorktree === true;
-      const result = evaluateGuardrailHook(action, { inWorktree });
+      const result = evaluateGuardrailHook(action, {
+        inWorktree,
+        killSwitchPath: options?.killSwitchPath,
+      });
       return {
         allowed: result.allowed,
         ruleId: result.ruleId ?? null,

@@ -6,9 +6,14 @@ import { isKillSwitchActive } from './hooks/guardrails.js';
 import { ShiftLogger } from './logging/shift-logger.js';
 import { generateMorningBriefing } from './report/morning-briefing.js';
 import {
+  runExhaustiveModelCheck,
+  verifyPlantedBugDetection,
+} from './verification/model-checker.js';
+import {
   loadPersistedShift,
   resumeNightShift,
   runNightShift,
+  verifyAnTTProofReceipt,
 } from './workflows/orchestrator.js';
 
 function getArgValue(args: readonly string[], flag: string): string | undefined {
@@ -17,6 +22,63 @@ function getArgValue(args: readonly string[], flag: string): string | undefined 
     return undefined;
   }
   return args[idx + 1];
+}
+
+function runVerifyProofsCommand(): void {
+  const modelReport = runExhaustiveModelCheck();
+  const plantedReport = verifyPlantedBugDetection();
+  const antt = verifyAnTTProofReceipt(process.cwd());
+  const invariantsPassed = modelReport.invariants.filter((inv) => inv.passed).length;
+  const plantedCaught = plantedReport.results.filter((res) => res.caught).length;
+
+  console.log('\n[VERIFY-PROOFS] Night Shift Formal Mathematical Verification');
+  console.log('------------------------------------------------------------');
+  console.log(
+    `  Exhaustive BFS Model Check : ${modelReport.passed ? 'PASS' : 'FAIL'} ` +
+      `(${modelReport.statesExplored.toLocaleString('en-US')} states, ` +
+      `${modelReport.transitionsChecked.toLocaleString('en-US')} transitions, ` +
+      `${invariantsPassed}/${modelReport.invariants.length} invariants, ` +
+      `${modelReport.counterexamples.length} counterexamples, ${modelReport.durationMs}ms)`,
+  );
+  for (const inv of modelReport.invariants) {
+    console.log(`    - [${inv.passed ? 'OK' : 'FAIL'}] ${inv.id} (violations=${inv.violations})`);
+  }
+
+  console.log(
+    `  Planted-Bug Mutation Audit : ${plantedReport.allCaught ? 'PASS' : 'FAIL'} ` +
+      `(${plantedCaught}/${plantedReport.results.length} caught)`,
+  );
+  for (const bug of plantedReport.results) {
+    console.log(
+      `    - [${bug.caught ? 'CAUGHT' : 'ESCAPED'}] ${bug.bugId} ` +
+        `(${bug.statesBeforeCounterexample} states, ${bug.trace.length}-step counterexample)`,
+    );
+  }
+
+  if (antt.present && antt.valid) {
+    console.log(
+      `  Anthropic Rattle + AnTT    : VERIFIED (${antt.theoremsProved} theorems proved, ` +
+        `SHA-256=${antt.receiptHash?.slice(0, 16)}...)`,
+    );
+  } else if (antt.present) {
+    console.log(`  Anthropic Rattle + AnTT    : INVALID (${antt.error ?? 'receipt verification failed'})`);
+  } else {
+    console.log('  Anthropic Rattle + AnTT    : PENDING (verification/rattle/proof-receipt.json not yet present)');
+  }
+
+  const failures: string[] = [];
+  if (!modelReport.passed) {
+    failures.push(`Exhaustive model check failed with ${modelReport.counterexamples.length} counterexample(s).`);
+  }
+  if (!plantedReport.allCaught) {
+    failures.push(`Planted-bug audit escaped (${plantedCaught}/${plantedReport.results.length} caught).`);
+  }
+  if (antt.present && !antt.valid) {
+    failures.push(`AnTT proof receipt invalid: ${antt.error ?? 'unknown error'}`);
+  }
+  if (failures.length > 0) {
+    throw new Error(failures.join(' '));
+  }
 }
 
 async function runPullThePlugCommand(): Promise<void> {
@@ -188,6 +250,10 @@ async function main(): Promise<void> {
       }, null, 2));
       break;
     }
+    case 'verify-proofs': {
+      runVerifyProofsCommand();
+      break;
+    }
     case 'dashboard': {
       const port = Number(getArgValue(args, '--port') ?? config.dashboard.port);
       const handle = await startDashboardServer({ port, host: config.dashboard.host });
@@ -196,7 +262,7 @@ async function main(): Promise<void> {
       break;
     }
     default: {
-      console.log('Usage: nightshift <run|demo|resume|pull-the-plug|overnight|status|report|dashboard>');
+      console.log('Usage: nightshift <run|demo|resume|pull-the-plug|overnight|verify-proofs|status|report|dashboard>');
     }
   }
 }

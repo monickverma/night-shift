@@ -88,6 +88,35 @@ export interface NightShiftConfig {
   readonly reporting: ReportingConfig;
 }
 
+function validateAuthority(authority: Partial<AuthorityConfig>): void {
+  if (authority.allowAutoMerge) {
+    throw new Error('Safety violation: allowAutoMerge must be false in nightshift.config.json.');
+  }
+  if (!authority.openDraftPrOnly) {
+    throw new Error('Safety violation: openDraftPrOnly must be true in nightshift.config.json.');
+  }
+  if (
+    typeof authority.targetBranchPrefix !== 'string' ||
+    !authority.targetBranchPrefix.startsWith('nightshift/')
+  ) {
+    throw new Error('Safety violation: targetBranchPrefix must start with "nightshift/".');
+  }
+  if (
+    typeof authority.maxBudgetUsd !== 'number' ||
+    !Number.isFinite(authority.maxBudgetUsd) ||
+    authority.maxBudgetUsd <= 0
+  ) {
+    throw new Error('Safety violation: maxBudgetUsd must be a positive finite number.');
+  }
+  if (
+    typeof authority.maxIterationsPerTask !== 'number' ||
+    !Number.isInteger(authority.maxIterationsPerTask) ||
+    authority.maxIterationsPerTask < 1
+  ) {
+    throw new Error('Safety violation: maxIterationsPerTask must be a positive integer.');
+  }
+}
+
 export function validateConfig(raw: unknown): NightShiftConfig {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid nightshift.config.json: expected an object.');
@@ -96,15 +125,7 @@ export function validateConfig(raw: unknown): NightShiftConfig {
   if (!candidate.projectName || !candidate.authority || !candidate.lanes) {
     throw new Error('Invalid nightshift.config.json: missing projectName, authority, or lanes.');
   }
-  if (candidate.authority.allowAutoMerge) {
-    throw new Error('Safety violation: allowAutoMerge must be false in nightshift.config.json.');
-  }
-  if (!candidate.authority.openDraftPrOnly) {
-    throw new Error('Safety violation: openDraftPrOnly must be true in nightshift.config.json.');
-  }
-  if (!candidate.authority.targetBranchPrefix.startsWith('nightshift/')) {
-    throw new Error('Safety violation: targetBranchPrefix must start with "nightshift/".');
-  }
+  validateAuthority(candidate.authority);
   return candidate as NightShiftConfig;
 }
 

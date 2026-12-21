@@ -77,6 +77,21 @@ export interface CrashRecoveryEvent {
   readonly detail: string;
 }
 
+export interface FormalVerificationSummary {
+  readonly checkedAt: string;
+  readonly modelCheckPassed: boolean;
+  readonly statesExplored: number;
+  readonly transitionsChecked: number;
+  readonly invariantsPassed: number;
+  readonly invariantsTotal: number;
+  readonly counterexamplesCount: number;
+  readonly plantedBugsCaught: number;
+  readonly plantedBugsTotal: number;
+  readonly anttProofStatus: 'verified' | 'pending';
+  readonly anttTheoremsProved: number;
+  readonly anttReceiptHash?: string;
+}
+
 export interface ShiftState {
   readonly shiftId: string;
   readonly mode: 'live' | 'demo';
@@ -96,6 +111,7 @@ export interface ShiftState {
   readonly budgetUsd: number;
   readonly estimatedDevHoursSaved: number;
   readonly killSwitchActive: boolean;
+  readonly formalVerification?: FormalVerificationSummary;
 }
 
 export interface ShiftLogEntry {
