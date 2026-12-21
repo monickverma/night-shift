@@ -7,19 +7,31 @@ import {
   openDraftPr,
   removeWorktree,
   resolveBaseRef,
+  resolveSystemBinary,
 } from '../src/sandbox/worktree.js';
 
 describe('worktree manager', () => {
   it('resolves a valid base git ref and creates/removes an isolated nightshift worktree', () => {
     const baseRef = resolveBaseRef(process.cwd());
     expect(baseRef).toBeTruthy();
+    expect(resolveSystemBinary('git')).toBeTruthy();
 
-    const wt = createWorktree('test-lane', 'unit-01');
+    const wt = createWorktree('---test-lane---', '---unit-01---');
     try {
       expect(wt.branch).toBe('nightshift/test-lane/unit-01');
       expect(fs.existsSync(wt.worktreePath)).toBe(true);
       expect(listWorktrees().some((p) => p.includes('test-lane-unit-01'))).toBe(true);
       expect(typeof getWorktreeDiff(wt.worktreePath)).toBe('string');
+
+      const noopPr = openDraftPr({
+        worktreePath: wt.worktreePath,
+        branch: wt.branch,
+        title: 'No changes',
+        body: 'Should be a clean no-op when aheadCount is 0',
+        dryRun: false,
+      });
+      expect(noopPr.created).toBe(false);
+      expect(noopPr.command).toContain('no-op');
     } finally {
       removeWorktree('test-lane', 'unit-01');
     }

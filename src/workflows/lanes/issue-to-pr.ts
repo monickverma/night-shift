@@ -18,6 +18,22 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+export function parseGitHubIssuesJson(rawJson: string): GitHubIssueItem[] {
+  const items = JSON.parse(rawJson) as {
+    number: number;
+    title: string;
+    body?: string;
+    labels?: { name: string }[];
+  }[];
+  return items.map((item) => ({
+    number: item.number,
+    title: item.title,
+    body: item.body ?? '',
+    labels: (item.labels ?? []).map((l) => l.name),
+    requiresProductDecision: (item.labels ?? []).some((l) => l.name === 'needs-spec'),
+  }));
+}
+
 function loadLiveGitHubIssues(repoRoot: string): GitHubIssueItem[] {
   try {
     const ghExecutable = resolveSystemBinary('gh');
@@ -26,25 +42,13 @@ function loadLiveGitHubIssues(repoRoot: string): GitHubIssueItem[] {
       ['issue', 'list', '--label', 'night-shift', '--state', 'open', '--json', 'number,title,body,labels'],
       { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
-    const items = JSON.parse(raw) as {
-      number: number;
-      title: string;
-      body: string;
-      labels: { name: string }[];
-    }[];
-    return items.map((item) => ({
-      number: item.number,
-      title: item.title,
-      body: item.body ?? '',
-      labels: (item.labels ?? []).map((l) => l.name),
-      requiresProductDecision: (item.labels ?? []).some((l) => l.name === 'needs-spec'),
-    }));
+    return parseGitHubIssuesJson(raw);
   } catch {
     return [];
   }
 }
 
-function loadIssues(targetDir: string, mode: 'live' | 'demo', repoRoot: string): GitHubIssueItem[] {
+export function loadIssues(targetDir: string, mode: 'live' | 'demo', repoRoot: string): GitHubIssueItem[] {
   if (mode === 'live') {
     return loadLiveGitHubIssues(repoRoot);
   }

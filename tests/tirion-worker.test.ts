@@ -2,9 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildSanitizedEnv, runTirionInSandbox } from '../src/sandbox/tirion-worker.js';
+import { buildSanitizedEnv, resolveTirionExecutable, runTirionInSandbox } from '../src/sandbox/tirion-worker.js';
 
 describe('tirion worker on Omega SubagentSupervisor + LocalSandbox', () => {
+  it('resolves tirion executable path cleanly', () => {
+    expect(resolveTirionExecutable('custom-cli')).toBe('custom-cli');
+    expect(resolveTirionExecutable('tirion')).toBeTruthy();
+  });
+
   it('strips non-allowlisted parent secrets from child environment', () => {
     process.env.NIGHTSHIFT_DUMMY_SECRET = 'super-secret-value';
     const { env, strippedKeys } = buildSanitizedEnv(['NODE_ENV'], true);

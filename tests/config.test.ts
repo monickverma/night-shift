@@ -1,5 +1,23 @@
-import { describe, expect, it } from 'vitest';
-import { loadConfig, validateConfig } from '../src/config.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig, loadDotEnv, resolveLiveModelProvider, validateConfig } from '../src/config.js';
+
+const SAVED_ENV = {
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+  OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+  OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+  OMEGA_LIVE_MODEL: process.env.OMEGA_LIVE_MODEL,
+  NIGHTSHIFT_DOTENV_TEST: process.env.NIGHTSHIFT_DOTENV_TEST,
+};
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(SAVED_ENV)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
 
 describe('config', () => {
   it('loads and validates nightshift.config.json cleanly', () => {
@@ -24,5 +42,40 @@ describe('config', () => {
     expect(() =>
       validateConfig({ ...cfg, authority: { ...cfg.authority, targetBranchPrefix: 'main/' } }),
     ).toThrow(/targetBranchPrefix/i);
+  });
+
+  it('loads .env files cleanly without overriding existing env vars', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-env-'));
+    expect(loadDotEnv(path.join(dir, 'missing.env'))).toBe(0);
+
+    const envFile = path.join(dir, '.env');
+    fs.writeFileSync(
+      envFile,
+      '# comment line\n\ninvalidline\n  NIGHTSHIFT_DOTENV_TEST="hello-world"\n',
+      'utf8',
+    );
+    delete process.env.NIGHTSHIFT_DOTENV_TEST;
+    expect(loadDotEnv(envFile)).toBe(1);
+    expect(process.env.NIGHTSHIFT_DOTENV_TEST).toBe('hello-world');
+    expect(loadDotEnv(envFile)).toBe(0);
+  });
+
+  it('resolves live model providers for Gemini, OpenRouter, OpenAI, and demo fallback', () => {
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+
+    expect(resolveLiveModelProvider('demo').modelId).toBe('echo');
+    expect(resolveLiveModelProvider('live').modelId).toBe('echo');
+
+    process.env.OPENAI_API_KEY = 'test-openai';
+    expect(resolveLiveModelProvider('live').modelId).toBe('live-llm');
+    expect(resolveLiveModelProvider('live').providers).toHaveLength(1);
+
+    process.env.OPENROUTER_API_KEY = 'test-openrouter';
+    expect(resolveLiveModelProvider('live').modelId).toBe('live-llm');
+
+    process.env.GEMINI_API_KEY = 'test-gemini';
+    expect(resolveLiveModelProvider('live').modelId).toBe('live-llm');
   });
 });
