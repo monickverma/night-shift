@@ -15,7 +15,7 @@ import {
   type AgentWorkflowStepResult,
   type JsonObject,
 } from '@future-agi/omega-core';
-import { loadConfig, type NightShiftConfig } from '../config.js';
+import { loadConfig, loadDotEnv, resolveLiveModelProvider, type NightShiftConfig } from '../config.js';
 import { isKillSwitchActive } from '../hooks/guardrails.js';
 import { ShiftLogger } from '../logging/shift-logger.js';
 import { SonarClient, scanLocalSonarIssues, summarizeSonarMetrics } from '../sonar/client.js';
@@ -247,10 +247,12 @@ function buildNightShiftWorkflowGraph(input: {
   const depsTool = makeLaneTool('run_deps_lane', 'lane-deps', runDepCveUpgradeLane);
   const issuesTool = makeLaneTool('run_issues_lane', 'lane-issues', runIssueToPrLane);
 
+  const liveModel = resolveLiveModelProvider(input.laneContext.mode);
+
   const gatekeeperAgent = agent({
     id: 'nightshift-gatekeeper',
     name: 'Gatekeeper',
-    model: 'echo',
+    model: liveModel.modelId,
     instructions: 'Verify all 4 overnight lanes produced mechanical proof and summarize shift admission status.',
   });
 
@@ -272,6 +274,7 @@ function buildNightShiftWorkflowGraph(input: {
   const app = createOmega({
     agents: [gatekeeperAgent],
     tools: [sonarTool, flakyTool, depsTool, issuesTool],
+    providers: liveModel.providers.length > 0 ? liveModel.providers : undefined,
   });
 
   return { wf, app, gatekeeperSpec: gatekeeperAgent.spec };
@@ -281,6 +284,7 @@ async function executeWorkflow(
   options: OrchestratorRunOptions,
   existingBundle?: PersistedShiftBundle,
 ): Promise<PersistedShiftBundle> {
+  loadDotEnv();
   const config = loadConfig(options.configPath);
   const mode = options.mode ?? existingBundle?.state.mode ?? 'demo';
   const repoRoot = path.resolve(options.repoRoot ?? process.cwd());

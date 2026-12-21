@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrainHandsLoopEntry, LaneTaskResult } from '../../types.js';
@@ -17,7 +18,35 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function loadIssues(targetDir: string): GitHubIssueItem[] {
+function loadLiveGitHubIssues(repoRoot: string): GitHubIssueItem[] {
+  try {
+    const raw = execFileSync(
+      'gh',
+      ['issue', 'list', '--label', 'night-shift', '--state', 'open', '--json', 'number,title,body,labels'],
+      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    const items = JSON.parse(raw) as {
+      number: number;
+      title: string;
+      body: string;
+      labels: { name: string }[];
+    }[];
+    return items.map((item) => ({
+      number: item.number,
+      title: item.title,
+      body: item.body ?? '',
+      labels: (item.labels ?? []).map((l) => l.name),
+      requiresProductDecision: (item.labels ?? []).some((l) => l.name === 'needs-spec'),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function loadIssues(targetDir: string, mode: 'live' | 'demo', repoRoot: string): GitHubIssueItem[] {
+  if (mode === 'live') {
+    return loadLiveGitHubIssues(repoRoot);
+  }
   const fixturePath = path.join(targetDir, '.github', 'issues.json');
   if (fs.existsSync(fixturePath)) {
     const raw = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as Partial<GitHubIssueItem>[];
@@ -33,7 +62,7 @@ function loadIssues(targetDir: string): GitHubIssueItem[] {
 }
 
 export async function runIssueToPrLane(ctx: LaneRunContext): Promise<LaneTaskResult[]> {
-  const issues = loadIssues(ctx.targetDir);
+  const issues = loadIssues(ctx.targetDir, ctx.mode, ctx.repoRoot);
   const results: LaneTaskResult[] = [];
 
   ctx.logger.info('lane_start', `Starting Lane 4: GitHub Issue -> TDD Repro -> Draft PR (${issues.length} issues)`, {

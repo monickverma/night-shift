@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   CommandSubagentRunner,
@@ -36,7 +37,26 @@ export interface TirionWorkerResult {
   readonly strippedEnvKeys: readonly string[];
 }
 
-const DEFAULT_ALLOWLIST = ['CI', 'NODE_ENV', 'SONAR_HOST_URL', 'SONAR_PROJECT_KEY', 'SONAR_ORGANIZATION'];
+const DEFAULT_ALLOWLIST = [
+  'CI',
+  'NODE_ENV',
+  'SONAR_HOST_URL',
+  'SONAR_PROJECT_KEY',
+  'SONAR_ORGANIZATION',
+  'LOCALAPPDATA',
+  'USERPROFILE',
+  'SYSTEMROOT',
+];
+
+export function resolveTirionExecutable(configuredCommand: string): string {
+  if (process.platform === 'win32' && configuredCommand === 'tirion' && process.env.LOCALAPPDATA) {
+    const candidate = path.join(process.env.LOCALAPPDATA, 'Programs', 'tirion', 'tirion.exe');
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return configuredCommand;
+}
 
 export function buildSanitizedEnv(
   allowlist: readonly string[] = DEFAULT_ALLOWLIST,
@@ -99,7 +119,7 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
     maxDepth: 2,
   });
 
-  const command = mode === 'demo' ? process.execPath : tirionCmd;
+  const command = mode === 'demo' ? process.execPath : resolveTirionExecutable(tirionCmd);
   const args =
     mode === 'demo'
       ? [

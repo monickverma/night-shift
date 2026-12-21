@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { chatCompletionsModel, type ModelProvider } from '@future-agi/omega-core';
 
 export interface ScheduleConfig {
   readonly cron: string;
@@ -111,4 +112,82 @@ export function loadConfig(configPath?: string): NightShiftConfig {
   const resolved = path.resolve(configPath ?? path.join(process.cwd(), 'nightshift.config.json'));
   const raw = fs.readFileSync(resolved, 'utf8');
   return validateConfig(JSON.parse(raw));
+}
+
+export function loadDotEnv(envPath?: string): number {
+  const target = path.resolve(envPath ?? path.join(process.cwd(), '.env'));
+  if (!fs.existsSync(target)) {
+    return 0;
+  }
+  const lines = fs.readFileSync(target, 'utf8').split(/\r?\n/);
+  let loaded = 0;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) {
+      continue;
+    }
+    const key = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+    if (key && process.env[key] === undefined) {
+      process.env[key] = value;
+      loaded += 1;
+    }
+  }
+  return loaded;
+}
+
+export function resolveLiveModelProvider(mode: 'live' | 'demo'): {
+  readonly modelId: string;
+  readonly providers: readonly ModelProvider[];
+} {
+  if (mode !== 'live') {
+    return { modelId: 'echo', providers: [] };
+  }
+  if (process.env.GEMINI_API_KEY) {
+    const model = process.env.OMEGA_LIVE_MODEL ?? 'gemini-2.5-flash';
+    return {
+      modelId: 'live-llm',
+      providers: [
+        chatCompletionsModel({
+          id: 'live-llm',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          apiKey: process.env.GEMINI_API_KEY,
+          model,
+        }),
+      ],
+    };
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    const model = process.env.OMEGA_LIVE_MODEL ?? 'google/gemini-2.5-flash';
+    return {
+      modelId: 'live-llm',
+      providers: [
+        chatCompletionsModel({
+          id: 'live-llm',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          apiKey: process.env.OPENROUTER_API_KEY,
+          model,
+        }),
+      ],
+    };
+  }
+  if (process.env.OPENAI_API_KEY) {
+    const model = process.env.OMEGA_LIVE_MODEL ?? 'gpt-4.1-mini';
+    return {
+      modelId: 'live-llm',
+      providers: [
+        chatCompletionsModel({
+          id: 'live-llm',
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: process.env.OPENAI_API_KEY,
+          model,
+        }),
+      ],
+    };
+  }
+  return { modelId: 'echo', providers: [] };
 }

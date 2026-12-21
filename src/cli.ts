@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { loadConfig } from './config.js';
+import { loadConfig, loadDotEnv } from './config.js';
 import { startDashboardServer } from './dashboard/server.js';
 import { isKillSwitchActive } from './hooks/guardrails.js';
 import { ShiftLogger } from './logging/shift-logger.js';
@@ -69,10 +69,14 @@ async function runPullThePlugCommand(): Promise<void> {
 }
 
 async function runOvernightLoop(args: readonly string[]): Promise<void> {
+  loadDotEnv();
   const config = loadConfig();
   const durationHours = Number(getArgValue(args, '--duration-hours') ?? '6.25');
   const intervalMinutes = Number(getArgValue(args, '--interval-minutes') ?? '15');
-  const mode = args.includes('--live') ? 'live' : 'demo';
+  const hasLiveCreds = Boolean(
+    process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || process.env.SONAR_TOKEN,
+  );
+  const mode = args.includes('--demo') ? 'demo' : args.includes('--live') || hasLiveCreds ? 'live' : 'demo';
   const endAtMs = Date.now() + durationHours * 3_600_000;
   const logger = new ShiftLogger(path.resolve(process.cwd(), config.reporting.logFile));
 
@@ -104,6 +108,7 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  loadDotEnv();
   const args = process.argv.slice(2);
   const cmd = args[0] ?? 'help';
   const config = loadConfig();
