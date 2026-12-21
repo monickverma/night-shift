@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ShiftLogger, logHuman, logJson } from '../src/logging/shift-logger.js';
 import { loadAdvisories, parseNpmAuditJson } from '../src/workflows/lanes/dep-cve-upgrade.js';
+import { runLiveVitestStressCheck } from '../src/workflows/lanes/flaky-coverage.js';
 import { loadIssues, parseGitHubIssuesJson } from '../src/workflows/lanes/issue-to-pr.js';
 
 describe('live lane parsers and ShiftLogger', () => {
@@ -65,5 +66,22 @@ describe('live lane parsers and ShiftLogger', () => {
     expect(entries.length).toBeGreaterThanOrEqual(4);
     expect(entries.some((e) => e.event === 'warn_evt' && e.level === 'WARN')).toBe(true);
     expect(entries.some((e) => e.event === 'err_evt' && e.level === 'ERROR')).toBe(true);
+  });
+
+  it('tracks passing and failing live Vitest stress check runs cleanly', () => {
+    const clean = runLiveVitestStressCheck(process.cwd(), 3, () => undefined);
+    expect(clean.totalRuns).toBe(3);
+    expect(clean.passedRuns).toBe(3);
+    expect(clean.lastError).toBeUndefined();
+
+    let count = 0;
+    const flaky = runLiveVitestStressCheck(process.cwd(), 3, () => {
+      count += 1;
+      if (count === 2) {
+        throw new Error('intermittent timeout');
+      }
+    });
+    expect(flaky.passedRuns).toBe(2);
+    expect(flaky.lastError).toContain('intermittent timeout');
   });
 });

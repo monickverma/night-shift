@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrainHandsLoopEntry, LaneTaskResult } from '../../types.js';
@@ -26,6 +27,39 @@ console.log(JSON.stringify({ lane: 'flaky-coverage', stressRuns: 5, passedRuns: 
 `;
 }
 
+export function runLiveVitestStressCheck(
+  repoRoot: string,
+  runs: number,
+  runOne?: (entry: string, cwd: string) => void,
+): {
+  readonly totalRuns: number;
+  readonly passedRuns: number;
+  readonly lastError?: string;
+} {
+  const vitestEntry = path.join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
+  const invoke =
+    runOne ??
+    ((entry: string, cwd: string) => {
+      execFileSync(process.execPath, [entry, 'run', '--reporter=dot'], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    });
+
+  let passedRuns = 0;
+  let lastError: string | undefined;
+  for (let i = 0; i < runs; i += 1) {
+    try {
+      invoke(vitestEntry, repoRoot);
+      passedRuns += 1;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { totalRuns: runs, passedRuns, lastError };
+}
+
 export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTaskResult[]> {
   const startMs = Date.now();
   const taskId = `flaky-${ctx.shiftId.slice(-6)}`;
@@ -35,6 +69,40 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
     lane: 'flaky-coverage',
     taskId,
   });
+
+  if (ctx.mode === 'live') {
+    const stress = runLiveVitestStressCheck(ctx.repoRoot, 3);
+    loopTrace.push({
+      iteration: 1,
+      phase: 'verify',
+      timestamp: nowIso(),
+      summary: `Executed ${stress.totalRuns} consecutive live Vitest stress runs (${stress.passedRuns}/${stress.totalRuns} passed).`,
+      detail: stress.lastError,
+    });
+    if (stress.passedRuns === stress.totalRuns) {
+      ctx.logger.info('lane_complete', `Lane 2 live stress check clean (${stress.passedRuns}/${stress.totalRuns} passed)`, {
+        lane: 'flaky-coverage',
+        taskId,
+      });
+      return [
+        {
+          taskId,
+          lane: 'flaky-coverage',
+          title: `Live test stability check (${stress.passedRuns}/${stress.totalRuns} green)`,
+          status: 'passed',
+          prDraft: false,
+          iterations: 1,
+          durationMs: Date.now() - startMs,
+          estimatedCostUsd: 0.01,
+          summary: `Verified ${stress.passedRuns}/${stress.totalRuns} consecutive live Vitest suite runs with zero nondeterministic failures.`,
+          testsPassed: true,
+          qualityGate: 'OK',
+          loopTrace,
+          hookInterceptions: [],
+        },
+      ];
+    }
+  }
 
   loopTrace.push({
     iteration: 1,
