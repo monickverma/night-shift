@@ -253,6 +253,7 @@ function buildNightShiftWorkflowGraph(input: {
     id: 'nightshift-gatekeeper',
     name: 'Gatekeeper',
     model: liveModel.modelId,
+    tools: [],
     instructions: 'Verify all 4 overnight lanes produced mechanical proof and summarize shift admission status.',
   });
 
