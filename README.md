@@ -121,7 +121,7 @@ Pass `--live` when `SONAR_TOKEN`, `gh auth login`, and `tirion` provider sign-in
 
 Night Shift pairs runtime safety guardrails with formal verification artifacts and adversarial auditing:
 
-- **Exhaustive BFS Model Checker (`src/verification/model-checker.ts`):** Exhaustively explores **15,624 reachable protocol states** and **120,322 transitions** across all 4 lanes, concurrent worktree ref-counting, arbitrary `SIGKILL`/checkpoint resumes, kill-switch arming, and live `evaluateGuardrailHook` adversarial probes — proving **6/6 safety & liveness invariants with 0 counterexamples**.
+- **Exhaustive BFS Model Checker (`src/verification/model-checker.ts`):** Exhaustively explores **19,720 reachable protocol states** and **162,242 transitions** across all 4 lanes, concurrent worktree ref-counting, arbitrary `SIGKILL`/checkpoint resumes, kill-switch arming, and live `evaluateGuardrailHook` adversarial probes — proving **6/6 safety & liveness invariants with 0 counterexamples**.
 - **Planted-Bug Mutation Proof:** Intentionally injects 4 concrete protocol bugs (`shared_resource_early_free`, `missing_checkpoint_dedup`, `kill_switch_bypass`, `unverified_pr_admission`) and verifies the model checker catches **4/4** with minimal counterexample traces.
 - **Anthropic Rattle + AnTT Machine-Checked Proofs (`verification/rattle/`):** Constructive Cartesian Cubical Type Theory theorems (`theorems.antt`) and Rattle contract specifications (`nightshift_kernel.rtl`) with SHA-256 receipt verification (`proof-receipt.json`).
 - **`do-not-sabotage` Adversarial Audit (`docs/DO_NOT_SABOTAGE_AUDIT.md`):** Deep end-to-end audit closing guardrail bypasses, worktree isolation races, budget/kill-switch enforcement gaps, and live-mode admission edge cases.
@@ -133,6 +133,13 @@ npm.cmd run verify-proofs
 ```
 
 *(On macOS/Linux, run `npm run verify-proofs`.)*
+
+---
+
+## AI Tools Used (Hackathon FAQ #10 Disclosure)
+
+- **Primary Coding Agent:** **Sonar Tirion** (`tirion` CLI & Desktop) — used as the primary tool to build Night Shift and invoked headlessly (`tirion --prompt`) by Omega agents at runtime for all autonomous code edits.
+- **Supporting AI Assistants:** **Antigravity (Gemini)** and **Claude** were used for architecture planning, adversarial verification auditing, and documentation review.
 
 ---
 
