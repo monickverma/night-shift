@@ -567,6 +567,20 @@ export function verifyRuntimeHookConformance(
   }
 }
 
+const WSL_SYSTEM_CANDIDATES = [
+  'C:\\Windows\\System32\\wsl.exe',
+  'C:\\Windows\\Sysnative\\wsl.exe',
+] as const;
+
+function resolveWslBinary(): string | undefined {
+  for (const candidate of WSL_SYSTEM_CANDIDATES) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 export function checkAnTTConformanceLive(
   repoRoot: string = process.cwd(),
   vectors: ConformanceVectorSet = generateConformanceVectors(),
@@ -578,6 +592,18 @@ export function checkAnTTConformanceLive(
   const startedAt = performance.now();
 
   if (process.platform === 'win32') {
+    const wslBin = resolveWslBinary();
+    if (!wslBin) {
+      return {
+        available: false,
+        executed: false,
+        passed: false,
+        exitCode: 44,
+        durationMs: Number((performance.now() - startedAt).toFixed(2)),
+        stdout: '',
+        stderr: 'WSL binary not found in standard Windows system directories.',
+      };
+    }
     const wslRattleDir = toWslPath(rattleDir);
     const script = [
       'set -e',
@@ -592,7 +618,7 @@ export function checkAnTTConformanceLive(
       '"$ANTT" check --no-cache "$TMPDIR/witness.antt"',
     ].join('\n');
 
-    const res = spawnSync('wsl', ['-e', 'bash', '-lc', script], {
+    const res = spawnSync(wslBin, ['-e', 'bash', '-lc', script], {
       input: witnessSource,
       encoding: 'utf8',
       timeout: 120_000,
