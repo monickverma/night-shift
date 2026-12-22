@@ -8,14 +8,14 @@ import {
 } from '../src/verification/model-checker.js';
 
 describe('exhaustive BFS state-space model checker', () => {
-  it('verifies all 6 Night Shift protocol invariants with 0 counterexamples over >= 500 states', () => {
+  it('verifies all 8 Night Shift protocol invariants with 0 counterexamples over >= 500 states', () => {
     const report = runExhaustiveModelCheck();
 
     expect(report.passed).toBe(true);
     expect(report.statesExplored).toBeGreaterThanOrEqual(500);
     expect(report.transitionsChecked).toBeGreaterThan(report.statesExplored);
     expect(report.counterexamples).toHaveLength(0);
-    expect(report.invariants).toHaveLength(6);
+    expect(report.invariants).toHaveLength(8);
     expect(report.durationMs).toBeGreaterThanOrEqual(0);
 
     for (const inv of report.invariants) {
@@ -24,11 +24,11 @@ describe('exhaustive BFS state-space model checker', () => {
     }
   });
 
-  it('catches all 4/4 planted protocol bugs with minimal counterexample traces', () => {
+  it('catches all 6/6 planted protocol bugs with minimal counterexample traces', () => {
     const audit = verifyPlantedBugDetection();
 
     expect(audit.allCaught).toBe(true);
-    expect(audit.results).toHaveLength(4);
+    expect(audit.results).toHaveLength(6);
 
     const byId = new Map(audit.results.map((r) => [r.bugId, r]));
 
@@ -57,6 +57,20 @@ describe('exhaustive BFS state-space model checker', () => {
       'verify_qg_error(sonar)',
       'commit_admit(sonar)',
     ]);
+
+    const selfReview = byId.get('self_review_circularity');
+    expect(selfReview?.caught).toBe(true);
+    expect(selfReview?.statesBeforeCounterexample).toBeGreaterThan(0);
+    expect(selfReview?.trace).toEqual([
+      'start(sonar)',
+      'verify_ok(sonar)',
+      'commit_self_review_admit(sonar)',
+    ]);
+
+    const unscopedGuess = byId.get('unscoped_autonomous_guess');
+    expect(unscopedGuess?.caught).toBe(true);
+    expect(unscopedGuess?.statesBeforeCounterexample).toBeGreaterThan(0);
+    expect(unscopedGuess?.trace).toEqual(['guess_ambiguous(issues)']);
   });
 
   it('catches an adversarial guardrail bypass when guardrail evaluator allows a forbidden command', () => {

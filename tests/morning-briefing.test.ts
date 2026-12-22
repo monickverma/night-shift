@@ -212,4 +212,27 @@ describe('morning briefing generator', () => {
     expect(md).toContain('## Delivery Receipts (Slack / Discord / Email)');
     expect(md).toContain('DRY_RUN');
   });
+
+  it('strips ANSI escape sequences and tucks long multi-line worker traces into collapsible disclosure', () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-report-ansi-'));
+    const base = createSampleState();
+    const stateWithTrace: ShiftState = {
+      ...base,
+      tasks: [
+        base.tasks[0],
+        {
+          ...base.tasks[1],
+          failureReason:
+            '\u001b[31mtirion: session sess_123\u001b[0m\ntool: grep, md5\ntool: apply_patch, src/a.ts\ntirion: completed in 2m 10s, 3 tool calls, 1 failed\n',
+        },
+      ],
+    };
+
+    const artifacts = generateMorningBriefing(stateWithTrace, outDir);
+    const html = fs.readFileSync(artifacts.htmlPath, 'utf8');
+
+    expect(html).toContain('Worker completed in 2m 10s, 3 tool calls, 1 failed');
+    expect(html).toContain('Inspect raw worker trace');
+    expect(html).not.toContain('\u001b[31m');
+  });
 });

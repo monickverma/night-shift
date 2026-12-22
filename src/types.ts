@@ -1,3 +1,8 @@
+import type { VexReceipt } from './verification/reachability.js';
+import type { RegressionCheck, TriageReceipt } from './sonar/triage.js';
+import type { MutationReceipt } from './verification/concern-mutation.js';
+import type { SonarQualityGateResult } from './sonar/client.js';
+
 export type LaneId =
   | 'sonar-remediation'
   | 'flaky-coverage'
@@ -43,12 +48,102 @@ export interface DeliveryBatchResult {
   readonly allSucceeded: boolean;
 }
 
+export type AgentActorRole = 'scout' | 'builder' | 'reviewer' | 'verifier' | 'human';
+
+export type HarnessToolName =
+  | 'read_file'
+  | 'edit_file'
+  | 'run_command'
+  | 'search_web'
+  | 'git_worktree'
+  | 'guardrail_gate';
+
+export type ReviewVerdict = 'APPROVED' | 'CHANGES_REQUESTED';
+
 export interface BrainHandsLoopEntry {
   readonly iteration: number;
-  readonly phase: 'plan' | 'execute' | 'guardrail' | 'verify' | 'retry' | 'admit';
+  readonly phase: 'plan' | 'execute' | 'guardrail' | 'verify' | 'review' | 'retry' | 'admit';
   readonly summary: string;
   readonly timestamp: string;
   readonly detail?: string;
+  readonly actor?: AgentActorRole;
+  readonly tool?: HarnessToolName;
+  readonly contextWindowItems?: number;
+  readonly guardrailBlocked?: boolean;
+  readonly reviewVerdict?: ReviewVerdict;
+}
+
+export interface ReviewFinding {
+  readonly severity: 'blocker' | 'warning';
+  readonly rule: string;
+  readonly file?: string;
+  readonly message: string;
+  readonly fixHint: string;
+}
+
+export interface ReviewRoundRecord {
+  readonly round: number;
+  readonly builderAgentId: string;
+  readonly reviewerAgentId: string;
+  readonly verdict: ReviewVerdict;
+  readonly checkedAt: string;
+  readonly findings: readonly ReviewFinding[];
+  readonly summary: string;
+}
+
+export interface HarnessExecutionSummary {
+  readonly llmBrainModel: string;
+  readonly contextWindowItems: number;
+  readonly totalToolCalls: number;
+  readonly blockedToolCalls: number;
+  readonly toolCounts: Readonly<Record<HarnessToolName, number>>;
+}
+
+export interface PreShiftDecisionQuestion {
+  readonly id: string;
+  readonly lane: LaneId | 'authority';
+  readonly category: 'scope' | 'breaking_change' | 'budget' | 'permission';
+  readonly prompt: string;
+  readonly defaultAnswer: string;
+  readonly options: readonly string[];
+  readonly answer?: string;
+  readonly answeredAt?: string;
+  readonly targetRef?: string;
+}
+
+export interface AuthorityContract {
+  /** Contracts written before mode binding are demo-only. */
+  readonly mode?: 'demo' | 'live';
+  readonly contractId: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly locked: boolean;
+  readonly maxBudgetUsd: number;
+  readonly maxConcurrentLanes: number;
+  readonly maxIterationsPerTask: number;
+  readonly reversibleOnly: boolean;
+  readonly openDraftPrOnly: boolean;
+  readonly allowAutoMerge: boolean;
+  readonly allowedTools: readonly ('read_file' | 'edit_file' | 'run_command' | 'search_web')[];
+  readonly allowedBranchPrefix: string;
+  readonly kickoffPrompt: string;
+  readonly decisions: readonly PreShiftDecisionQuestion[];
+  readonly sha256: string;
+}
+
+export interface MorningDecisionItem {
+  readonly id: string;
+  readonly shiftId: string;
+  readonly number: number;
+  readonly lane: LaneId | 'guardrail' | 'authority';
+  readonly taskId?: string;
+  readonly priority: 'high' | 'normal';
+  readonly question: string;
+  readonly context: string;
+  readonly quickReplies: readonly string[];
+  readonly answer?: string;
+  readonly answeredAt?: string;
+  readonly promotedToContract?: boolean;
 }
 
 export interface HookInterception {
@@ -97,6 +192,7 @@ export interface BrowserVerifyResult {
 }
 
 export interface LaneTaskResult {
+  readonly decisionId?: string;
   readonly taskId: string;
   readonly lane: LaneId;
   readonly title: string;
@@ -116,8 +212,15 @@ export interface LaneTaskResult {
   readonly qualityGate: QualityGateStatus;
   readonly browserVerify?: BrowserVerifyResult;
   readonly loopTrace: readonly BrainHandsLoopEntry[];
+  readonly reviewRounds?: readonly ReviewRoundRecord[];
+  readonly harnessSummary?: HarnessExecutionSummary;
   readonly subagentSessionId?: string;
   readonly hookInterceptions: readonly HookInterception[];
+  readonly vex?: VexReceipt;
+  readonly triage?: readonly TriageReceipt[];
+  readonly regressionChecks?: readonly RegressionCheck[];
+  readonly mutation?: MutationReceipt;
+  readonly flakeExplanation?: string;
 }
 
 export interface CrashRecoveryEvent {
@@ -165,7 +268,12 @@ export interface ShiftState {
   readonly estimatedDevHoursSaved: number;
   readonly killSwitchActive: boolean;
   readonly formalVerification?: FormalVerificationSummary;
+  readonly authorityContract?: AuthorityContract;
+  readonly morningDecisions?: readonly MorningDecisionItem[];
   readonly delivery?: DeliveryBatchResult;
+  readonly checkpointDigest?: string;
+  readonly oracleDigest?: string;
+  readonly sonarReceipt?: SonarQualityGateResult;
 }
 
 export interface ShiftLogEntry {
@@ -176,4 +284,19 @@ export interface ShiftLogEntry {
   readonly taskId?: string;
   readonly message: string;
   readonly data?: Record<string, unknown>;
+}
+
+export interface LedgerEntry {
+  readonly index: number;
+  readonly kind: 'genesis' | 'task';
+  readonly previousHash: string;
+  readonly payload: Record<string, unknown>;
+  readonly hash: string;
+}
+
+export interface LedgerRoot {
+  readonly shiftId: string;
+  readonly entryCount: number;
+  readonly rootHash: string;
+  readonly entries: readonly LedgerEntry[];
 }

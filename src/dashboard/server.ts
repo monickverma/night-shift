@@ -2,15 +2,26 @@ import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, type DeliveryConfig } from '../config.js';
-import { isKillSwitchActive, setKillSwitch } from '../hooks/guardrails.js';
+import { loadConfig, type DeliveryConfig, type NightShiftConfig } from '../config.js';
+import { evaluateGuardrailHook, isKillSwitchActive, setKillSwitch } from '../hooks/guardrails.js';
 import {
   ALL_DELIVERY_CHANNELS,
   deliverMorningBriefing,
   getDeliveryChannelStatus,
   loadLatestDeliveryReceipts,
 } from '../report/delivery.js';
+import {
+  answerMorningDecision,
+  buildMorningDecisions,
+  promoteDecisionsToAuthorityContract,
+} from '../report/morning-decisions.js';
 import type { DeliveryChannel, FormalVerificationSummary, ShiftState } from '../types.js';
+import {
+  DEFAULT_KICKOFF_PROMPT,
+  loadAuthorityContract,
+  lockAuthorityContract,
+  scanPreShiftDecisions,
+} from '../workflows/authority-contract.js';
 import {
   computeFormalVerificationSummary,
   getLatestStatePath,
@@ -58,11 +69,13 @@ interface DashboardContext {
   readonly killSwitchPath?: string;
   readonly budgetUsd?: number;
   readonly deliveryConfig?: DeliveryConfig;
+  readonly repoConfig: NightShiftConfig;
   readonly logHub: LogStreamHub;
   readonly runManager: ShiftRunManager;
   readonly workerDispatcher?: WorkerDispatcher;
   readonly getServerUrl: () => string;
   readonly getState: () => ShiftState;
+  readonly getShiftById: (shiftId: string) => ShiftState | undefined;
   readonly broadcast: (state: ShiftState) => void;
   readonly broadcastRun: (run: ShiftRunState) => void;
 }
@@ -77,6 +90,113 @@ const MIME_TYPES: Record<string, string> = {
 
 const MAX_BODY_BYTES = 16_384;
 const VALID_DELIVERY_CHANNELS = new Set<string>(ALL_DELIVERY_CHANNELS);
+const VALID_SHIFT_ID_RE = /^shift-[A-Za-z0-9._-]{1,120}$/;
+
+export interface ShiftHistorySummary {
+  readonly shiftId: string;
+  readonly group: 'overnight' | 'live' | 'demo' | 'crash-test';
+  readonly mode: 'live' | 'demo';
+  readonly status: ShiftState['status'];
+  readonly startedAt: string;
+  readonly updatedAt: string;
+  readonly endedAt?: string;
+  readonly passedCount: number;
+  readonly needsHumanCount: number;
+  readonly hooksCount: number;
+  readonly totalCostUsd: number;
+  readonly qualityGate: string;
+}
+
+function classifyShiftGroup(shiftId: string, mode: 'live' | 'demo'): ShiftHistorySummary['group'] {
+  if (shiftId.startsWith('shift-plug-')) return 'crash-test';
+  if (shiftId.startsWith('shift-overnight-')) return 'overnight';
+  return mode === 'live' ? 'live' : 'demo';
+}
+
+function listShiftHistory(checkpointDir: string, maxEntries = 80): ShiftHistorySummary[] {
+  const dir = path.resolve(checkpointDir);
+  if (!fs.existsSync(dir)) {
+    return [];
+  }
+  const files = fs
+    .readdirSync(dir)
+    .filter((f) => f.startsWith('shift-') && f.endsWith('.json') && f !== 'shift-memory.json')
+    .map((file) => {
+      const fullPath = path.join(dir, file);
+      try {
+        return { file, fullPath, mtime: fs.statSync(fullPath).mtimeMs };
+      } catch {
+        return undefined;
+      }
+    })
+    .filter((entry): entry is { file: string; fullPath: string; mtime: number } => entry !== undefined)
+    .sort((a, b) => b.mtime - a.mtime)
+    .slice(0, maxEntries);
+
+  const summaries: ShiftHistorySummary[] = [];
+  for (const entry of files) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(entry.fullPath, 'utf8')) as { state?: ShiftState } & Partial<ShiftState>;
+      const state = raw.state ?? (raw as ShiftState);
+      if (!state?.shiftId || !Array.isArray(state.tasks)) {
+        continue;
+      }
+      const mode: 'live' | 'demo' = state.mode === 'live' ? 'live' : 'demo';
+      const passedCount = state.tasks.filter((t) => t.status === 'passed').length;
+      const needsHumanCount = state.tasks.filter(
+        (t) => t.status === 'needs_human' || t.status === 'skipped' || t.status === 'failed',
+      ).length;
+      summaries.push({
+        shiftId: state.shiftId,
+        group: classifyShiftGroup(state.shiftId, mode),
+        mode,
+        status: state.status ?? 'completed',
+        startedAt: state.startedAt ?? new Date(entry.mtime).toISOString(),
+        updatedAt: state.updatedAt ?? new Date(entry.mtime).toISOString(),
+        endedAt: state.endedAt,
+        passedCount,
+        needsHumanCount,
+        hooksCount: Array.isArray(state.hookInterceptions) ? state.hookInterceptions.length : 0,
+        totalCostUsd: Number(state.totalCostUsd ?? 0),
+        qualityGate: state.sonarAfter?.qualityGate ?? 'OK',
+      });
+    } catch {
+      // Skip unreadable or partial checkpoint files
+    }
+  }
+  return summaries;
+}
+
+function loadShiftRecord(
+  checkpointDir: string,
+  shiftId: string,
+  getFallbackVerification: () => FormalVerificationSummary,
+  killSwitchPath?: string,
+): ShiftState | undefined {
+  if (!VALID_SHIFT_ID_RE.test(shiftId) || shiftId === 'shift-memory') {
+    return undefined;
+  }
+  const dir = path.resolve(checkpointDir);
+  const candidate = path.resolve(dir, `${shiftId}.json`);
+  const rel = path.relative(dir, candidate);
+  if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(candidate)) {
+    return undefined;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { state?: ShiftState } & Partial<ShiftState>;
+    const state = raw.state ?? (raw as ShiftState);
+    if (!state?.shiftId || !Array.isArray(state.tasks)) {
+      return undefined;
+    }
+    return {
+      ...state,
+      formalVerification: state.formalVerification ?? getFallbackVerification(),
+      killSwitchActive: isKillSwitchActive(killSwitchPath),
+    };
+  } catch {
+    return undefined;
+  }
+}
 const SSE_HEADERS = {
   'Content-Type': 'text/event-stream; charset=utf-8',
   'Cache-Control': 'no-cache, no-transform',
@@ -267,6 +387,9 @@ const ERROR_STATUS_MAP: Record<string, { readonly status: number; readonly messa
   INVALID_MODE: { status: 400, message: 'Invalid shift mode. Supported: demo, live.' },
   INVALID_INSTRUCTION: { status: 400, message: 'Instruction must be a non-empty string up to 2000 characters.' },
   INVALID_WORKER_MODE: { status: 400, message: 'Invalid workerMode. Supported: demo, live.' },
+  INVALID_DECISION_ANSWER: { status: 400, message: 'Decision reply must be a single line between 1 and 500 characters.' },
+  DECISION_NOT_FOUND: { status: 404, message: 'Requested morning decision was not found in the current shift.' },
+  INVALID_BUDGET: { status: 400, message: 'Budget authority must be a positive number up to $500.' },
   KILL_SWITCH_ACTIVE: {
     status: 423,
     ruleId: 'KILL_SWITCH_ACTIVE',
@@ -356,6 +479,156 @@ function handleDeliver(req: IncomingMessage, res: ServerResponse, ctx: Dashboard
       sendErrorResponse(res, err);
     }
   })();
+}
+
+function parseDecisionRoute(urlPath: string): { readonly decisionId: string; readonly action: 'answer' } | undefined {
+  if (!urlPath.startsWith('/api/decisions/')) {
+    return undefined;
+  }
+  const remainder = urlPath.slice('/api/decisions/'.length);
+  const segments = remainder.split('/').filter((s) => s.length > 0);
+  if (segments.length === 2 && segments[1] === 'answer') {
+    return { decisionId: segments[0], action: 'answer' };
+  }
+  return undefined;
+}
+
+function handleGetKickoff(res: ServerResponse, params: URLSearchParams, ctx: DashboardContext): void {
+  const modeParam = params.get('mode');
+  const mode: 'demo' | 'live' = modeParam === 'live' ? 'live' : 'demo';
+  const contract = loadAuthorityContract(ctx.repoRoot, mode);
+  const questions = scanPreShiftDecisions({
+    repoRoot: ctx.repoRoot,
+    mode,
+    config: ctx.repoConfig,
+  });
+  sendJson(res, 200, {
+    contract: contract ?? null,
+    questions,
+    defaultKickoffPrompt: DEFAULT_KICKOFF_PROMPT,
+    configBudgetUsd: ctx.budgetUsd ?? ctx.repoConfig.authority.maxBudgetUsd,
+  });
+}
+
+function handlePostKickoff(req: IncomingMessage, res: ServerResponse, ctx: DashboardContext): void {
+  void (async () => {
+    try {
+      const body = await readJsonBody(req);
+      const mode = parseShiftMode(body);
+      let maxBudgetUsd: number | undefined;
+      if (body.maxBudgetUsd !== undefined) {
+        const parsedBudget = Number(body.maxBudgetUsd);
+        if (!Number.isFinite(parsedBudget) || parsedBudget < 0.01 || parsedBudget > 500) {
+          throw new Error('INVALID_BUDGET');
+        }
+        maxBudgetUsd = parsedBudget;
+      }
+      const maxConcurrentLanes =
+        body.maxConcurrentLanes !== undefined && Number.isFinite(Number(body.maxConcurrentLanes))
+          ? Math.max(1, Math.min(4, Math.floor(Number(body.maxConcurrentLanes))))
+          : undefined;
+      const maxIterationsPerTask =
+        body.maxIterationsPerTask !== undefined && Number.isFinite(Number(body.maxIterationsPerTask))
+          ? Math.max(1, Math.min(8, Math.floor(Number(body.maxIterationsPerTask))))
+          : undefined;
+      const kickoffPrompt =
+        typeof body.kickoffPrompt === 'string' && body.kickoffPrompt.trim().length > 0
+          ? body.kickoffPrompt.trim().slice(0, 1000)
+          : undefined;
+      const answers: Record<string, string> = {};
+      if (body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers)) {
+        for (const [k, v] of Object.entries(body.answers as Record<string, unknown>)) {
+          if (typeof v === 'string' && v.trim().length > 0) {
+            const guard = evaluateGuardrailHook(v, {
+              inWorktree: true,
+              killSwitchPath: ctx.killSwitchPath,
+            });
+            if (!guard.allowed && guard.ruleId !== 'KILL_SWITCH_ACTIVE') {
+              sendJson(res, 403, {
+                error: guard.reason ?? 'Upfront answer blocked by guardrail policy.',
+                ruleId: guard.ruleId,
+              });
+              return;
+            }
+            answers[k] = v.trim().slice(0, 500);
+          }
+        }
+      }
+
+      const contract = lockAuthorityContract({
+        repoRoot: ctx.repoRoot,
+        mode,
+        config: ctx.repoConfig,
+        maxBudgetUsd,
+        maxConcurrentLanes,
+        maxIterationsPerTask,
+        kickoffPrompt,
+        answers,
+        locked: body.locked !== false,
+      });
+      ctx.broadcast(ctx.getState());
+      sendJson(res, 200, { contract });
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  })();
+}
+
+function handleAnswerDecision(
+  req: IncomingMessage,
+  res: ServerResponse,
+  rawDecisionId: string,
+  ctx: DashboardContext,
+): void {
+  const decisionId = safeDecodeSegment(rawDecisionId);
+  if (!decisionId || !isValidTaskId(decisionId)) {
+    sendJson(res, 400, { error: 'Invalid decision ID format.' });
+    return;
+  }
+  void (async () => {
+    try {
+      const body = await readJsonBody(req);
+      const answer = typeof body.answer === 'string' ? body.answer : '';
+      const guard = evaluateGuardrailHook(answer, {
+        inWorktree: true,
+        killSwitchPath: ctx.killSwitchPath,
+      });
+      if (!guard.allowed && guard.ruleId !== 'KILL_SWITCH_ACTIVE') {
+        sendJson(res, 403, {
+          error: guard.reason ?? 'Decision reply blocked by pre-execution guardrail.',
+          ruleId: guard.ruleId,
+        });
+        return;
+      }
+      const state = ctx.getState();
+      const result = answerMorningDecision({
+        repoRoot: ctx.repoRoot,
+        shiftId: state.shiftId,
+        decisionId,
+        answer,
+        state,
+      });
+      ctx.broadcast(ctx.getState());
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendErrorResponse(res, err);
+    }
+  })();
+}
+
+function handlePromoteDecisions(res: ServerResponse, ctx: DashboardContext): void {
+  try {
+    const state = ctx.getState();
+    const result = promoteDecisionsToAuthorityContract({
+      repoRoot: ctx.repoRoot,
+      state,
+      config: ctx.repoConfig,
+    });
+    ctx.broadcast(ctx.getState());
+    sendJson(res, 200, result);
+  } catch (err) {
+    sendErrorResponse(res, err);
+  }
 }
 
 function parseThreadRoute(urlPath: string): { readonly taskId: string; readonly action: 'detail' | 'steer' } | undefined {
@@ -544,6 +817,27 @@ function routeRequest(
     });
     return;
   }
+  if (method === 'GET' && urlPath === '/api/shifts/history') {
+    sendJson(res, 200, {
+      shifts: listShiftHistory(ctx.checkpointDir),
+    });
+    return;
+  }
+  if (method === 'GET' && urlPath.startsWith('/api/shifts/record/')) {
+    const rawShiftId = urlPath.slice('/api/shifts/record/'.length);
+    const shiftId = safeDecodeSegment(rawShiftId);
+    if (!shiftId || !VALID_SHIFT_ID_RE.test(shiftId) || shiftId === 'shift-memory') {
+      sendJson(res, 400, { error: 'Invalid shiftId format.' });
+      return;
+    }
+    const record = ctx.getShiftById(shiftId);
+    if (!record) {
+      sendJson(res, 404, { error: `Saved shift "${shiftId}" was not found.` });
+      return;
+    }
+    sendJson(res, 200, record);
+    return;
+  }
   if (method === 'POST' && urlPath === '/api/shifts/start') {
     handleShiftStart(req, res, ctx);
     return;
@@ -577,6 +871,36 @@ function routeRequest(
   }
   if (method === 'POST' && urlPath === '/api/deliver') {
     handleDeliver(req, res, ctx);
+    return;
+  }
+  if (method === 'GET' && urlPath === '/api/kickoff') {
+    handleGetKickoff(res, parsedUrl.searchParams, ctx);
+    return;
+  }
+  if (method === 'POST' && urlPath === '/api/kickoff') {
+    handlePostKickoff(req, res, ctx);
+    return;
+  }
+  if (method === 'GET' && urlPath === '/api/decisions') {
+    const state = ctx.getState();
+    sendJson(res, 200, {
+      shiftId: state.shiftId,
+      decisions: buildMorningDecisions(state, ctx.repoRoot),
+    });
+    return;
+  }
+  if (method === 'POST' && urlPath === '/api/decisions/promote') {
+    handlePromoteDecisions(res, ctx);
+    return;
+  }
+
+  const decisionRoute = parseDecisionRoute(urlPath);
+  if (decisionRoute) {
+    if (method === 'POST' && decisionRoute.action === 'answer') {
+      handleAnswerDecision(req, res, decisionRoute.decisionId, ctx);
+      return;
+    }
+    sendJson(res, 405, { error: 'Method not allowed for decision endpoint.' });
     return;
   }
 
@@ -613,7 +937,7 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
   const port = options.port ?? Number(process.env.DASHBOARD_PORT ?? 4310);
   const host = options.host ?? '127.0.0.1';
   const repoRoot = path.resolve(options.repoRoot ?? process.cwd());
-  const repoConfig = loadRepoConfig(repoRoot);
+  const repoConfig = loadRepoConfig(repoRoot) ?? loadConfig();
   const checkpointDir = path.resolve(options.checkpointDir ?? path.join(repoRoot, '.omega', 'checkpoints'));
   const reportsDir = path.resolve(options.reportsDir ?? path.join(repoRoot, 'reports'));
   const logPath = path.resolve(
@@ -664,6 +988,15 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
     },
   });
 
+  const enrichState = (raw: ShiftState): ShiftState => {
+    const contract = raw.authorityContract ?? loadAuthorityContract(repoRoot, raw.mode);
+    return {
+      ...raw,
+      ...(contract ? { authorityContract: contract } : {}),
+      morningDecisions: buildMorningDecisions(raw, repoRoot),
+    };
+  };
+
   const ctx: DashboardContext = {
     repoRoot,
     checkpointDir,
@@ -671,11 +1004,19 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
     killSwitchPath: options.killSwitchPath,
     budgetUsd: options.budgetUsd,
     deliveryConfig,
+    repoConfig,
     logHub,
     runManager,
     workerDispatcher: options.workerDispatcher,
     getServerUrl: () => serverUrl,
-    getState: () => loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath, options.budgetUsd),
+    getState: () =>
+      enrichState(
+        loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath, options.budgetUsd),
+      ),
+    getShiftById: (shiftId: string) => {
+      const rec = loadShiftRecord(checkpointDir, shiftId, getFallbackVerification, options.killSwitchPath);
+      return rec ? enrichState(rec) : undefined;
+    },
     broadcast,
     broadcastRun,
   };

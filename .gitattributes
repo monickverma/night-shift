@@ -1,0 +1,4 @@
+# The proof receipt binds these exact bytes, including line endings.
+/src/verification/verified-kernel.ts text eol=lf
+/verification/rattle/theorems.antt text eol=lf
+/verification/rattle/nightshift_kernel.rtl text eol=lf

@@ -20,9 +20,17 @@ import {
 } from '@future-agi/omega-core';
 import { loadConfig, loadDotEnv, resolveLiveModelProvider, type NightShiftConfig } from '../config.js';
 import { isKillSwitchActive } from '../hooks/guardrails.js';
+import { captureOracle } from '../hooks/oracle.js';
 import { ShiftLogger } from '../logging/shift-logger.js';
-import { SonarClient, scanLocalSonarIssues, summarizeSonarMetrics } from '../sonar/client.js';
+import { buildMorningDecisions } from '../report/morning-decisions.js';
+import {
+  SonarClient,
+  scanLocalSonarIssues,
+  summarizeSonarMetrics,
+  type SonarQualityGateResult,
+} from '../sonar/client.js';
 import type {
+  AuthorityContract,
   CrashRecoveryEvent,
   ExecutionMode,
   FormalVerificationSummary,
@@ -35,6 +43,12 @@ import {
   runExhaustiveModelCheck,
   verifyPlantedBugDetection,
 } from '../verification/model-checker.js';
+import {
+  buildAuthorityContract,
+  canDispatchWorkers,
+  getAuthorityContractPath,
+  loadAuthorityContract,
+} from './authority-contract.js';
 import { runDepCveUpgradeLane } from './lanes/dep-cve-upgrade.js';
 import { runFlakyCoverageLane } from './lanes/flaky-coverage.js';
 import { runIssueToPrLane } from './lanes/issue-to-pr.js';
@@ -62,6 +76,7 @@ export interface OrchestratorRunOptions {
   readonly logPath?: string;
   readonly crashAfterStep?: string;
   readonly cleanupWorktrees?: boolean;
+  readonly authorityContract?: AuthorityContract;
   readonly onStateChange?: (state: ShiftState) => void;
 }
 
@@ -251,11 +266,13 @@ type LaneStepId = (typeof LANE_STEP_IDS)[number];
 
 const LANE_STEP_ID_SET = new Set<string>(LANE_STEP_IDS);
 
-const LANE_BASELINE_ESTIMATED_COST_USD: Record<LaneStepId, number> = {
+// Reserve one task before launch. Multi-task lanes reserve each subsequent
+// task synchronously so parallel workers cannot spend the same balance.
+const TASK_COST_USD: Record<LaneStepId, number> = {
   'lane-sonar': 0.14,
   'lane-flaky': 0.11,
-  'lane-deps': 0.17,
-  'lane-issues': 0.15,
+  'lane-deps': 0.09,
+  'lane-issues': 0.12,
 };
 
 function isLaneStepId(nodeId: string): nodeId is LaneStepId {
@@ -365,25 +382,60 @@ async function resolveInitialSonarSnapshot(
   targetDir: string,
   mode: 'live' | 'demo',
   logger: ShiftLogger,
-): Promise<SonarMetricsSnapshot> {
-  const baselineCoverage = mode === 'demo' ? 64 : 84;
-  if (mode === 'live' && sonarClient.hasLiveCredentials()) {
+): Promise<{ readonly snapshot: SonarMetricsSnapshot; readonly receipt: SonarQualityGateResult }> {
+  if (mode === 'live' && sonarClient.hasCloudAccess()) {
     try {
-      const liveIssues = await sonarClient.fetchIssues(targetDir);
-      return summarizeSonarMetrics(liveIssues, baselineCoverage);
+      const gate = await sonarClient.fetchQualityGate(undefined, 0);
+      const snapshot = await sonarClient.fetchMetrics(gate.status);
+      return { snapshot, receipt: gate };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      logger.warn('sonar_initial_fallback', `Live SonarQube baseline fetch failed, falling back to local scan: ${msg}`);
+      logger.error('sonar_initial_failed', `Live SonarQube Cloud baseline fetch failed (failing closed): ${msg}`);
+      const errorReceipt: SonarQualityGateResult = {
+        status: 'ERROR',
+        source: 'sonarcloud-api',
+        projectKey: sonarClient.getProjectKey(),
+        conditions: [{ metricKey: 'cloud_api', status: 'ERROR', actualValue: msg.slice(0, 120) }],
+      };
+      return {
+        snapshot: {
+          bugs: 0,
+          vulnerabilities: 0,
+          securityHotspots: 0,
+          codeSmells: 0,
+          coveragePercent: 0,
+          qualityGate: 'ERROR',
+        },
+        receipt: errorReceipt,
+      };
     }
   }
   const issues = scanLocalSonarIssues(targetDir);
-  return summarizeSonarMetrics(issues, baselineCoverage);
+  const snapshot = summarizeSonarMetrics(issues, mode === 'demo' ? 64 : 0);
+  return {
+    snapshot,
+    receipt: {
+      status: snapshot.qualityGate,
+      source: 'local-analyzer',
+      projectKey: sonarClient.getProjectKey(),
+      conditions: [
+        { metricKey: 'vulnerabilities', status: snapshot.vulnerabilities === 0 ? 'OK' : 'ERROR', actualValue: String(snapshot.vulnerabilities) },
+        { metricKey: 'security_hotspots', status: snapshot.securityHotspots === 0 ? 'OK' : 'ERROR', actualValue: String(snapshot.securityHotspots) },
+        { metricKey: 'coverage', status: snapshot.coveragePercent >= 80 ? 'OK' : 'ERROR', actualValue: `${snapshot.coveragePercent}%` },
+      ],
+    },
+  };
 }
 
 function computeAfterSonarSnapshot(
   before: SonarMetricsSnapshot,
   tasks: readonly LaneTaskResult[],
+  mode: 'live' | 'demo',
 ): SonarMetricsSnapshot {
+  // Draft PRs do not modify main; keep live cloud baseline unchanged.
+  if (mode === 'live') {
+    return before;
+  }
   const sonarPassed = tasks.some((t) => t.lane === 'sonar-remediation' && t.status === 'passed');
   const flakyPassed = tasks.some((t) => t.lane === 'flaky-coverage' && t.status === 'passed');
   const bugs = sonarPassed ? 0 : before.bugs;
@@ -413,6 +465,8 @@ function buildMutableShiftState(
   config: NightShiftConfig,
   sonarBefore: SonarMetricsSnapshot,
   killSwitchPath: string,
+  authorityContract?: AuthorityContract,
+  receipts?: { readonly oracleDigest?: string; readonly sonarReceipt?: SonarQualityGateResult },
 ): ShiftState {
   const now = nowIso();
   return {
@@ -431,9 +485,14 @@ function buildMutableShiftState(
     sonarBefore,
     sonarAfter: sonarBefore,
     totalCostUsd: 0,
-    budgetUsd: config.authority.maxBudgetUsd,
+    budgetUsd: authorityContract
+      ? Math.min(config.authority.maxBudgetUsd, authorityContract.maxBudgetUsd)
+      : config.authority.maxBudgetUsd,
     estimatedDevHoursSaved: 0,
     killSwitchActive: isKillSwitchActive(killSwitchPath),
+    ...(authorityContract ? { authorityContract } : {}),
+    ...(receipts?.oracleDigest ? { oracleDigest: receipts.oracleDigest } : {}),
+    ...(receipts?.sonarReceipt ? { sonarReceipt: receipts.sonarReceipt } : {}),
   };
 }
 
@@ -472,7 +531,7 @@ function mergeLaneResults(
     completedSteps,
     tasks: mergedTasks,
     hookInterceptions: [...state.hookInterceptions, ...newHooks],
-    sonarAfter: computeAfterSonarSnapshot(state.sonarBefore, mergedTasks),
+    sonarAfter: computeAfterSonarSnapshot(state.sonarBefore, mergedTasks, state.mode),
     totalCostUsd,
     estimatedDevHoursSaved: Number((passedCount * 1.4).toFixed(1)),
     killSwitchActive: isKillSwitchActive(killSwitchPath),
@@ -602,12 +661,19 @@ function buildNightShiftWorkflowGraph(input: {
           });
           return { stepId, tasksCompleted: 0, passed: 0, needsHuman: 0, outcome: 'disabled' };
         }
-        const currentState = input.getState();
-        const projectedSpend = Number((currentState.totalCostUsd + reservedCostUsd).toFixed(4));
-        if (projectedSpend >= currentState.budgetUsd) {
+        const cost = TASK_COST_USD[stepId];
+        let laneReservation = 0;
+        const reserveTask = (): boolean => {
+          const currentState = input.getState();
+          const projectedSpend = Number((currentState.totalCostUsd + reservedCostUsd + cost).toFixed(4));
+          if (projectedSpend <= currentState.budgetUsd) {
+            laneReservation = Number((laneReservation + cost).toFixed(4));
+            reservedCostUsd = Number((reservedCostUsd + cost).toFixed(4));
+            return true;
+          }
           input.laneContext.logger.warn(
             'budget_cap_reached',
-            `Skipping ${stepId}: shift spend+reserved ($${projectedSpend.toFixed(2)}) reached maxBudgetUsd ($${currentState.budgetUsd.toFixed(2)}).`,
+            `Skipping ${stepId} task: projected spend ($${projectedSpend.toFixed(2)}) exceeds maxBudgetUsd ($${currentState.budgetUsd.toFixed(2)}).`,
             {
               lane: laneKey,
               data: {
@@ -618,22 +684,23 @@ function buildNightShiftWorkflowGraph(input: {
               },
             },
           );
+          return false;
+        };
+        if (!reserveTask()) {
           return { stepId, tasksCompleted: 0, passed: 0, needsHuman: 0, outcome: 'budget_exceeded' };
         }
-
-        const estCost = LANE_BASELINE_ESTIMATED_COST_USD[stepId];
-        reservedCostUsd = Number((reservedCostUsd + estCost).toFixed(4));
-        let reservationReleased = false;
         const releaseReservation = (): void => {
-          if (!reservationReleased) {
-            reservationReleased = true;
-            reservedCostUsd = Math.max(0, Number((reservedCostUsd - estCost).toFixed(4)));
-          }
+          reservedCostUsd = Number((reservedCostUsd - laneReservation).toFixed(4));
+          laneReservation = 0;
         };
 
         try {
           input.recordStepRun(stepId);
-          const results = await runnerFn(input.laneContext);
+          const results = await runnerFn({
+            ...input.laneContext,
+            reserveAdditionalTask: reserveTask,
+            currentSpendUsd: () => input.getState().totalCostUsd + reservedCostUsd - cost,
+          });
           const nextState = mergeLaneResults(input.getState(), results, stepId, input.killSwitchPath);
           input.updateState(nextState);
           releaseReservation();
@@ -709,20 +776,51 @@ async function executeWorkflow(
   loadDotEnv(path.join(repoRoot, '.env'));
   const config = loadConfig(options.configPath);
   const mode = options.mode ?? existingBundle?.state.mode ?? 'demo';
+  if (existingBundle && existingBundle.state.mode !== mode) {
+    throw new Error('Cannot resume a shift in a different execution environment.');
+  }
   const executionMode = resolveExecutionMode(options, config, existingBundle);
-  const configuredMaxConcurrent = options.maxConcurrentLanes ?? config.authority.maxConcurrentLanes;
-  const maxConcurrentLanes =
-    executionMode === 'parallel' ? Math.max(1, Math.min(configuredMaxConcurrent, LANE_STEP_IDS.length)) : 1;
   const targetDir = path.resolve(
     options.targetDir ?? (mode === 'demo' ? path.join(repoRoot, 'demo-target') : repoRoot),
   );
+  const loadedContract =
+    existingBundle?.state.authorityContract ??
+    options.authorityContract ??
+    loadAuthorityContract(repoRoot, mode);
+  if (!loadedContract && fs.existsSync(getAuthorityContractPath(repoRoot, mode))) {
+    throw new Error('Invalid authority contract. Review and re-lock the contract before starting a shift.');
+  }
+  const authorityContract =
+    loadedContract ??
+    buildAuthorityContract({
+      repoRoot,
+      targetDir,
+      mode,
+      config,
+      locked: true,
+    });
+  if (!canDispatchWorkers(authorityContract) || (authorityContract.mode ?? 'demo') !== mode) {
+    throw new Error('Authority contract does not permit worker dispatch in this mode.');
+  }
+  const configuredMaxConcurrent = Math.min(
+    options.maxConcurrentLanes ?? LANE_STEP_IDS.length,
+    authorityContract.maxConcurrentLanes,
+    config.authority.maxConcurrentLanes,
+  );
+  const maxConcurrentLanes =
+    executionMode === 'parallel' ? Math.max(1, Math.min(configuredMaxConcurrent, LANE_STEP_IDS.length)) : 1;
   const checkpointDir = path.resolve(options.checkpointDir ?? path.join(repoRoot, config.authority.checkpointDir));
   const logPath = path.resolve(options.logPath ?? path.join(repoRoot, config.reporting.logFile));
   const killSwitchPath = path.resolve(repoRoot, config.authority.killSwitchPath);
   const shiftId = existingBundle?.shiftId ?? options.shiftId ?? generateShiftId(mode);
 
   const logger = new ShiftLogger(logPath);
-  const sonarClient = new SonarClient(config.sonar);
+  const sonarClient = new SonarClient(
+    mode === 'demo'
+      ? { ...config.sonar, token: '', publicProject: false }
+      : { ...config.sonar, publicProject: true },
+  );
+  const oracleDigest = captureOracle(repoRoot).digest;
   const teamBundle = createNightShiftTeam({
     memoryPath: path.join(checkpointDir, 'shift-memory.json'),
     killSwitchPath,
@@ -748,26 +846,37 @@ async function executeWorkflow(
       'dep-cve-upgrade': config.lanes['dep-cve-upgrade'].maxTasksPerShift,
       'issue-to-pr': config.lanes['issue-to-pr'].maxTasksPerShift,
     },
-    maxIterationsPerTask: config.authority.maxIterationsPerTask,
+    maxIterationsPerTask: Math.min(authorityContract.maxIterationsPerTask, config.authority.maxIterationsPerTask),
     browserVerify: config.browserVerify,
+    authorityContract,
   };
 
-  let state: ShiftState = existingBundle
-    ? {
-        ...existingBundle.state,
-        status: 'running',
-        updatedAt: nowIso(),
-        killSwitchActive: isKillSwitchActive(killSwitchPath),
-      }
-    : buildMutableShiftState(
-        shiftId,
-        mode,
-        executionMode,
-        maxConcurrentLanes,
-        config,
-        await resolveInitialSonarSnapshot(sonarClient, targetDir, mode, logger),
-        killSwitchPath,
-      );
+  let state: ShiftState;
+  if (existingBundle) {
+    state = {
+      ...existingBundle.state,
+      maxConcurrentLanes,
+      budgetUsd: Math.min(existingBundle.state.budgetUsd, config.authority.maxBudgetUsd, authorityContract.maxBudgetUsd),
+      status: 'running',
+      updatedAt: nowIso(),
+      killSwitchActive: isKillSwitchActive(killSwitchPath),
+      authorityContract,
+      oracleDigest,
+    };
+  } else {
+    const initialSonar = await resolveInitialSonarSnapshot(sonarClient, targetDir, mode, logger);
+    state = buildMutableShiftState(
+      shiftId,
+      mode,
+      executionMode,
+      maxConcurrentLanes,
+      config,
+      initialSonar.snapshot,
+      killSwitchPath,
+      authorityContract,
+      { oracleDigest, sonarReceipt: initialSonar.receipt },
+    );
+  }
 
   const checkpoints: AgentWorkflowCheckpoint[] = existingBundle ? [...existingBundle.checkpoints] : [];
   let steps: AgentWorkflowStepResult[] = existingBundle ? [...existingBundle.steps] : [];
@@ -776,10 +885,18 @@ async function executeWorkflow(
     : {};
 
   const persist = (latestCheckpoint?: AgentWorkflowCheckpoint): PersistedShiftBundle => {
+    const effectiveCheckpoint = latestCheckpoint ?? checkpoints[checkpoints.length - 1];
+    if (effectiveCheckpoint) {
+      const checkpointDigest = crypto
+        .createHash('sha256')
+        .update(JSON.stringify(effectiveCheckpoint))
+        .digest('hex');
+      state = { ...state, checkpointDigest };
+    }
     const bundle: PersistedShiftBundle = {
       shiftId,
       state,
-      latestCheckpoint: latestCheckpoint ?? checkpoints[checkpoints.length - 1],
+      latestCheckpoint: effectiveCheckpoint,
       checkpoints,
       steps,
       executedStepCounts,
@@ -1044,12 +1161,14 @@ async function executeWorkflow(
   }
 
   const formalVerification = computeFormalVerificationSummary(repoRoot);
+  const morningDecisions = buildMorningDecisions(state, repoRoot);
 
   state = {
     ...state,
     status: isKillSwitchActive(killSwitchPath) ? 'halted_kill_switch' : 'completed',
     killSwitchActive: isKillSwitchActive(killSwitchPath),
     formalVerification,
+    morningDecisions,
     endedAt: nowIso(),
     updatedAt: nowIso(),
   };

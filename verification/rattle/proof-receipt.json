@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "checkedAt": "2026-12-22T00:18:00Z",
+  "checkedAt": "2026-12-23T00:37:00Z",
   "repository": "https://github.com/anthropics/rattle.git",
   "rattleCommitSha": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
   "toolchain": "rustc 1.99.0-nightly (d453bdd8f 2026-08-14) / nightly-2026-08-15-x86_64-unknown-linux-gnu",
@@ -14,10 +14,10 @@
   "axioms": [],
   "nativeExtensions": [],
   "holes": 0,
-  "declarationsAdmitted": 82,
+  "declarationsAdmitted": 99,
   "declarationsRejected": 0,
   "theoremsFile": "verification/rattle/theorems.antt",
-  "theoremsSha256": "bbe6ebd6b0bb3c947696f3d821826de74133b05827fbd434b3a4e6cbe3685f57",
+  "theoremsSha256": "6b673448c129bdbadeea25d946f1ca274f0dcd8b3c45c3756f754784073ec989",
   "kernelSpecFile": "verification/rattle/nightshift_kernel.rtl",
   "theorems": [
     "nightshift.theorems.theorem1_kill_switch_dominance",
@@ -25,12 +25,14 @@
     "nightshift.theorems.theorem3_shared_worktree_crash_safety",
     "nightshift.theorems.theorem4_crash_recovery_exact_once",
     "nightshift.theorems.theorem5_admission_gate_soundness",
-    "nightshift.theorems.theorem6_budget_and_iteration_termination"
+    "nightshift.theorems.theorem6_budget_and_iteration_termination",
+    "nightshift.theorems.theorem7_independent_review_soundness",
+    "nightshift.theorems.theorem8_authority_contract_soundness"
   ],
   "extensions": [
     "nightshift.theorems.theorem3_shared_object_store_crash_safety",
     "nightshift.theorems.theorem4_parallel_crash_recovery_exact_once"
   ],
-  "stdout": "/mnt/c/Users/KIIT/night-shift/verification/rattle/theorems.antt: 82 declaration(s) admitted, 0 rejected, 0 with holes",
-  "directoryCheckStdout": "verification/rattle/Lib.antt: 0 declaration(s) admitted, 0 rejected, 0 with holes\nverification/rattle/theorems.antt: 82 declaration(s) admitted, 0 rejected, 0 with holes\nverification/rattle/antt-project.json: library `nightshift`: 2 module(s), 82 declaration(s) admitted, 0 not\nverification/rattle/antt-project.json: 1 library checked together: 2 module(s), 82 declaration(s) admitted, 0 not, in 0.17 s"
+  "stdout": "/mnt/c/Users/KIIT/night-shift/verification/rattle/theorems.antt: 99 declaration(s) admitted, 0 rejected, 0 with holes",
+  "directoryCheckStdout": "verification/rattle/Lib.antt: 0 declaration(s) admitted, 0 rejected, 0 with holes\nverification/rattle/theorems.antt: 99 declaration(s) admitted, 0 rejected, 0 with holes\nverification/rattle/antt-project.json: library `nightshift`: 2 module(s), 99 declaration(s) admitted, 0 not\nverification/rattle/antt-project.json: 1 library checked together: 2 module(s), 99 declaration(s) admitted, 0 not, in 0.40 s"
 }

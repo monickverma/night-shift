@@ -216,15 +216,15 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
       expect(stateJson.formalVerification?.modelCheckPassed).toBe(true);
       expect(stateJson.formalVerification?.statesExplored).toBeGreaterThan(0);
       expect(stateJson.formalVerification?.counterexamplesCount).toBe(0);
-      expect(stateJson.formalVerification?.plantedBugsCaught).toBe(4);
-      expect(stateJson.formalVerification?.plantedBugsTotal).toBe(4);
+      expect(stateJson.formalVerification?.plantedBugsCaught).toBe(6);
+      expect(stateJson.formalVerification?.plantedBugsTotal).toBe(6);
 
       const proofsRes = await fetch(`${handle.url}/api/proofs`);
       expect(proofsRes.status).toBe(200);
       const proofsJson = (await proofsRes.json()) as FormalVerificationSummary;
       expect(proofsJson.modelCheckPassed).toBe(true);
       expect(proofsJson.statesExplored).toBeGreaterThanOrEqual(15_000);
-      expect(proofsJson.plantedBugsCaught).toBe(4);
+      expect(proofsJson.plantedBugsCaught).toBe(6);
 
       const toggleRes = await fetch(`${handle.url}/api/kill-switch`, { method: 'POST' });
       expect(toggleRes.status).toBe(200);
@@ -697,6 +697,69 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
 
     const spec = resolveCliSpawnSpec(tempDir, 'live');
     expect(spec.args.slice(-2)).toEqual(['run', '--live']);
+  });
+
+  it('lists persisted shift history, loads saved shift records safely, and blocks invalid shiftIds', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-history-'));
+    const checkpointDir = path.join(tempDir, 'checkpoints');
+    fs.mkdirSync(checkpointDir, { recursive: true });
+
+    const base = makeFixtureState();
+    fs.writeFileSync(
+      path.join(checkpointDir, 'shift-overnight-c1-abc.json'),
+      JSON.stringify({ shiftId: 'shift-overnight-c1-abc', state: { ...base, shiftId: 'shift-overnight-c1-abc', mode: 'live' } }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(checkpointDir, 'shift-plug-xyz.json'),
+      JSON.stringify({ shiftId: 'shift-plug-xyz', state: { ...base, shiftId: 'shift-plug-xyz', mode: 'demo' } }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(checkpointDir, 'shift-demo-123.json'),
+      JSON.stringify({ ...base, shiftId: 'shift-demo-123', mode: 'demo' }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(checkpointDir, 'shift-memory.json'), '{"ignored":true}', 'utf8');
+    fs.writeFileSync(path.join(checkpointDir, 'shift-corrupt.json'), '{bad', 'utf8');
+
+    const handle = await startDashboardServer({
+      port: 0,
+      host: '127.0.0.1',
+      checkpointDir,
+      killSwitchPath: path.join(tempDir, 'KILL_SWITCH'),
+    });
+
+    try {
+      const historyRes = await fetch(`${handle.url}/api/shifts/history`);
+      expect(historyRes.status).toBe(200);
+      const historyJson = (await historyRes.json()) as {
+        shifts: Array<{ shiftId: string; group: string; passedCount: number; needsHumanCount: number }>;
+      };
+      expect(historyJson.shifts.map((s) => s.shiftId).sort()).toEqual([
+        'shift-demo-123',
+        'shift-overnight-c1-abc',
+        'shift-plug-xyz',
+      ]);
+      const overnight = historyJson.shifts.find((s) => s.shiftId === 'shift-overnight-c1-abc');
+      const plug = historyJson.shifts.find((s) => s.shiftId === 'shift-plug-xyz');
+      expect(overnight?.group).toBe('overnight');
+      expect(overnight?.passedCount).toBe(1);
+      expect(overnight?.needsHumanCount).toBe(1);
+      expect(plug?.group).toBe('crash-test');
+
+      const recordRes = await fetch(`${handle.url}/api/shifts/record/shift-overnight-c1-abc`);
+      expect(recordRes.status).toBe(200);
+      const recordJson = (await recordRes.json()) as ShiftState;
+      expect(recordJson.shiftId).toBe('shift-overnight-c1-abc');
+      expect(recordJson.formalVerification).toBeDefined();
+
+      expect((await fetch(`${handle.url}/api/shifts/record/shift-missing-999`)).status).toBe(404);
+      expect((await fetch(`${handle.url}/api/shifts/record/shift-memory`)).status).toBe(400);
+      expect((await fetch(`${handle.url}/api/shifts/record/..%2Fpackage`)).status).toBe(400);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('serves persisted formalVerification summary verbatim on /api/state', async () => {

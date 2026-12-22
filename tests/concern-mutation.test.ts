@@ -1,0 +1,136 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  buildFlakeExplanation,
+  concernMutationCheck,
+} from '../src/verification/concern-mutation.js';
+
+const tempDirs: string[] = [];
+
+function makeWorktree(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-mut-'));
+  tempDirs.push(dir);
+  for (const [rel, body] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body, 'utf8');
+  }
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('concern-specific mutation check and flake explanation', () => {
+  it('kills demo boundary mutant without writing temp files to disk', () => {
+    const root = makeWorktree({
+      'src/scheduler.ts': 'export function isSlotAvailable(seed = 0.2): boolean {\n  return seed >= 0 && seed <= 1;\n}\n',
+    });
+    const receipt = concernMutationCheck({
+      mode: 'demo',
+      worktreePath: root,
+      concern: 'scheduler-seed-boundary',
+      targetFile: 'src/scheduler.ts',
+    });
+    expect(receipt.status).toBe('killed');
+    expect(receipt.baselinePassed).toBe(true);
+    expect(receipt.mutantFailed).toBe(true);
+    expect(fs.existsSync(path.join(root, 'src', 'scheduler.ts.mutant.tmp'))).toBe(false);
+  });
+
+  it('supports killed, survived, not_applicable, and restores exact bytes even when runner throws', () => {
+    const source = '// comment: x >= 99\nexport function ok(n: number): boolean { return n >= 10; }\n';
+    const root = makeWorktree({
+      'src/calc.ts': source,
+      'tests/calc.test.ts': 'import { expect, it } from "vitest"; it("ok", () => expect(true).toBe(true));\n',
+    });
+
+    const killed = concernMutationCheck({
+      mode: 'live',
+      worktreePath: root,
+      concern: 'boundary',
+      targetFile: 'src/calc.ts',
+      testPatterns: ['tests/calc.test.ts'],
+      testRunner: () => {
+        const mutated = fs.readFileSync(path.join(root, 'src/calc.ts'), 'utf8');
+        if (mutated.includes('n > 10')) {
+          return { passed: false, failed: true, error: 'assertion failure' };
+        }
+        return { passed: true, failed: false };
+      },
+    });
+    expect(killed.status).toBe('killed');
+    expect(fs.readFileSync(path.join(root, 'src/calc.ts'), 'utf8')).toBe(source);
+
+    const survived = concernMutationCheck({
+      mode: 'live',
+      worktreePath: root,
+      concern: 'boundary',
+      targetFile: 'src/calc.ts',
+      testPatterns: ['tests/calc.test.ts'],
+      testRunner: () => ({ passed: true, failed: false }),
+    });
+    expect(survived.status).toBe('survived');
+    expect(fs.readFileSync(path.join(root, 'src/calc.ts'), 'utf8')).toBe(source);
+
+    const thrown = concernMutationCheck({
+      mode: 'live',
+      worktreePath: root,
+      concern: 'boundary',
+      targetFile: 'src/calc.ts',
+      testPatterns: ['tests/calc.test.ts'],
+      testRunner: () => {
+        const mutated = fs.readFileSync(path.join(root, 'src/calc.ts'), 'utf8');
+        if (mutated !== source) throw new Error('boom');
+        return { passed: true, failed: false };
+      },
+    });
+    expect(thrown.status).toBe('inconclusive');
+    expect(fs.readFileSync(path.join(root, 'src/calc.ts'), 'utf8')).toBe(source);
+
+    // Reject path traversal
+    const traversal = concernMutationCheck({
+      mode: 'live',
+      worktreePath: root,
+      concern: 'boundary',
+      targetFile: '../escape.ts',
+      testPatterns: ['tests/calc.test.ts'],
+    });
+    expect(traversal.status).toBe('inconclusive');
+
+    // Ignore numeric boundaries inside comments
+    const commentOnly = makeWorktree({
+      'src/pure.ts': '// x >= 10\nexport const label = "a <= 5";\n',
+      'tests/pure.test.ts': '// test\n',
+    });
+    const na = concernMutationCheck({
+      mode: 'live',
+      worktreePath: commentOnly,
+      concern: 'boundary',
+      targetFile: 'src/pure.ts',
+      testPatterns: ['tests/pure.test.ts'],
+    });
+    expect(na.status).toBe('not_applicable');
+  });
+
+  it('distinguishes stable, intermittent, persistent, and zero-run flake explanations', () => {
+    expect(buildFlakeExplanation({ stressRuns: 5, passedRuns: 5, failures: [] }).signals).toContain('stable');
+    const inter = buildFlakeExplanation({
+      stressRuns: 5,
+      passedRuns: 3,
+      failures: ['Math.random() assertion error', 'timeout exceeded'],
+    });
+    expect(inter.intermittentFailures).toBe(true);
+    expect(inter.signals).toContain('ambient_math_random');
+    expect(inter.signals).toContain('timeout');
+
+    const pers = buildFlakeExplanation({ stressRuns: 3, passedRuns: 0, failures: ['fail'] });
+    expect(pers.persistentFailures).toBe(true);
+    expect(buildFlakeExplanation({ stressRuns: 0, passedRuns: 0, failures: [] }).signals).toContain('inconclusive');
+  });
+});

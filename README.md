@@ -51,13 +51,26 @@ npm run test:coverage
 
 *(On Windows PowerShell with restricted script policies, use `npm.cmd` instead of `npm`.)*
 
-### 2. Run the Full 4-Lane Demo
+### 2. Lock Pre-Shift Authority & Run the Full 4-Lane Demo
 
-Runs all 4 lanes against `demo-target/` inside Omega's `AgentWorkflowRunner` + `SubagentSupervisor` + `LocalSandbox`, triggers explaining guardrail hooks, escalates breaking/ambiguous tasks honestly, writes `runs/night-shift.log`, and generates `reports/morning-briefing.{html,md,json}`:
+Lock your spending authority cap, worktree boundaries, and upfront backlog decisions before bed (`kickoff`), then run all 4 lanes in parallel with recursive independent Builder↔Reviewer loops, explaining guardrail hooks, and one-line Morning Decisions:
 
 ```bash
+npm run kickoff -- --budget 15
 npm run demo
+npm run decide
 ```
+
+Demo shifts use local fixtures, simulated PRs and a deterministic patch reviewer. The Sonar demo deliberately leaves a defect for the first review to catch. The second pass must fix it. If you have already set up automatic delivery, use `npm run demo -- --deliver-dry-run` to preview the messages locally.
+
+To carry a morning answer into the next demo, use the decision ID printed by `decide`. For example, the following keeps a breaking upgrade deferred.
+
+```bash
+npm run decide -- --id dep-breaking-express --answer "Defer to manual review" --promote
+npm run kickoff -- --show
+```
+
+The dashboard has separate **Demo shifts** and **Live shifts** settings. Use `npm run kickoff -- --live --show` to inspect live questions and `npm run kickoff -- --live --budget 10 --max-lanes 2` to save live limits. The smaller of the configuration and contract limits applies. The budget controls estimated task costs, so set provider billing limits separately. A missing contract uses the configured defaults. A damaged or unlocked contract stops dispatch. The checksum detects edits and does not authenticate the person who made them.
 
 ### 3. Run the Pull-the-Plug (`SIGKILL`) Crash-Recovery Test
 
@@ -105,7 +118,9 @@ To execute a genuine 6+ hour overnight shift writing timestamped entries and Ome
 npx tsx src/cli.ts overnight --duration-hours 6.25 --interval-minutes 15
 ```
 
-Pass `--live` when `SONAR_TOKEN`, `gh auth login`, and `tirion` provider sign-in are configured in `.env` (see `.env.example`).
+Use `--demo` for a fixture run. The overnight command can select live mode automatically when provider or Sonar credentials are present. For live work, configure Tirion, GitHub CLI, SonarQube and an Omega provider (see `.env.example`).
+
+Live review sends the task and proposed Git diff to the configured Omega model provider after static checks, Vitest and the quality gate pass. A separate reviewer has no tools and must return an explicit approval. If review is unavailable or the patch changes, publication stops. Sonar and flaky-test workers can revise their patches within the configured round limit. Issue and dependency workers escalate after one review. Approving a morning decision never merges a PR.
 
 ---
 
@@ -121,9 +136,9 @@ Pass `--live` when `SONAR_TOKEN`, `gh auth login`, and `tirion` provider sign-in
 
 Night Shift pairs runtime safety guardrails with formal verification artifacts and adversarial auditing:
 
-- **Exhaustive BFS Model Checker (`src/verification/model-checker.ts`):** Exhaustively explores **19,720 reachable protocol states** and **162,242 transitions** across all 4 lanes, concurrent worktree ref-counting, arbitrary `SIGKILL`/checkpoint resumes, kill-switch arming, and live `evaluateGuardrailHook` adversarial probes — proving **6/6 safety & liveness invariants with 0 counterexamples**.
-- **Planted-Bug Mutation Proof:** Intentionally injects 4 concrete protocol bugs (`shared_resource_early_free`, `missing_checkpoint_dedup`, `kill_switch_bypass`, `unverified_pr_admission`) and verifies the model checker catches **4/4** with minimal counterexample traces.
-- **Anthropic Rattle + AnTT Machine-Checked Proofs (`verification/rattle/`):** Constructive Cartesian Cubical Type Theory theorems (`theorems.antt`) and Rattle contract specifications (`nightshift_kernel.rtl`) with SHA-256 receipt verification (`proof-receipt.json`).
+- **Exhaustive BFS Model Checker (`src/verification/model-checker.ts`):** Exhaustively explores **19,720 reachable protocol states** and **162,242 transitions** across all 4 lanes, concurrent worktree ref-counting, arbitrary `SIGKILL`/checkpoint resumes, kill-switch arming, independent multi-agent review non-circularity, upfront authority contract routing, and live `evaluateGuardrailHook` adversarial probes — proving **8/8 safety & liveness invariants with 0 counterexamples**.
+- **Planted-Bug Mutation Proof:** Intentionally injects 6 concrete protocol bugs (`shared_resource_early_free`, `missing_checkpoint_dedup`, `kill_switch_bypass`, `unverified_pr_admission`, `self_review_circularity`, `unscoped_autonomous_guess`) and verifies the model checker catches **6/6** with minimal counterexample traces.
+- **Anthropic Rattle + AnTT Machine-Checked Proofs (`verification/rattle/`):** Constructive Cartesian Cubical Type Theory theorems (`theorems.antt`, **8/8 theorems, 99 declarations admitted, 0 axioms, 0 holes**) and Rattle contract specifications (`nightshift_kernel.rtl`) with SHA-256 receipt verification (`proof-receipt.json`) and **2,088/2,088** machine-checked `refl` proof-to-runtime conformance equations (`conformance-witness.json`).
 - **`do-not-sabotage` Adversarial Audit (`docs/DO_NOT_SABOTAGE_AUDIT.md`):** Deep end-to-end audit closing guardrail bypasses, worktree isolation races, budget/kill-switch enforcement gaps, and live-mode admission edge cases.
 
 Run the complete formal verification suite locally in one command:
@@ -132,14 +147,14 @@ Run the complete formal verification suite locally in one command:
 npm.cmd run verify-proofs
 ```
 
-*(On macOS/Linux, run `npm run verify-proofs`.)*
+On macOS/Linux, run `npm run verify-proofs`. This checks the saved proof receipts and runs the model and hook checks. Set `NIGHTSHIFT_RECHECK_ANTT=1` for a fresh AnTT check. The proofs cover the modeled rules and the witness checks a finite set of inputs. They do not establish correctness of arbitrary patches or prove that every implementation path is safe.
 
 ---
 
 ## AI Tools Used (Hackathon FAQ #10 Disclosure)
 
 - **Primary Coding Agent:** **Sonar Tirion** (`tirion` CLI & Desktop) — used as the primary tool to build Night Shift and invoked headlessly (`tirion --prompt`) by Omega agents at runtime for all autonomous code edits.
-- **Supporting AI Assistants:** **Antigravity (Gemini)** and **Claude** were used for architecture planning, adversarial verification auditing, and documentation review.
+- **Supporting AI Assistants:** Antigravity (Gemini) and Claude contributed to architecture, implementation and review. Codex continued the implementation, added regression tests and checked the dashboard and proof suite.
 
 ---
 

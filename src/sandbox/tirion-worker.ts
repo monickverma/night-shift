@@ -13,6 +13,7 @@ import {
   type SubagentSessionReplay,
 } from '@future-agi/omega-core';
 import { evaluateGuardrailHook, resolveKillSwitchPath } from '../hooks/guardrails.js';
+import { captureOracle, verifyOracle, type OracleReceipt, type OracleSnapshot } from '../hooks/oracle.js';
 import {
   createTirionHooksConfig,
   readHookAuditEntries,
@@ -48,6 +49,7 @@ export interface TirionWorkerResult {
   readonly strippedEnvKeys: readonly string[];
   readonly hookInterceptions: readonly HookInterception[];
   readonly hookBridgeActive: boolean;
+  readonly oracle?: OracleReceipt;
 }
 
 const DEFAULT_ALLOWLIST = [
@@ -325,9 +327,17 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
     lane: options.lane,
     taskId: options.taskId,
   });
+  const baselineSnapshot: OracleSnapshot | undefined =
+    mode === 'live' ? captureOracle(worktreePath) : undefined;
+  let oracleBaselineFile: string | undefined;
+  if (baselineSnapshot) {
+    oracleBaselineFile = path.join(hookRuntime.tempDir, 'oracle-baseline.json');
+    fs.writeFileSync(oracleBaselineFile, JSON.stringify(baselineSnapshot.entries), 'utf8');
+  }
   const safeEnv: Record<string, string> = {
     ...baseEnv,
     ...hookRuntime.envOverrides,
+    ...(oracleBaselineFile ? { NIGHTSHIFT_ORACLE_BASELINE: oracleBaselineFile } : {}),
   };
 
   const sandbox = new LocalSandbox({
@@ -397,6 +407,42 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
     const replay = createSubagentSessionReplay(completed);
     hookInterceptions = readHookAuditEntries(hookRuntime.auditPath);
 
+    let oracleReceipt: OracleReceipt | undefined;
+    if (mode === 'live' && baselineSnapshot) {
+      oracleReceipt = verifyOracle(worktreePath, baselineSnapshot);
+      if (!oracleReceipt.ok) {
+        const violationSummary = oracleReceipt.violations.join('; ').slice(0, 400);
+        const interception: HookInterception = {
+          id: `oracle-${Date.now().toString(36)}`,
+          timestamp: new Date().toISOString(),
+          lane: (
+            ['sonar-remediation', 'flaky-coverage', 'dep-cve-upgrade', 'issue-to-pr'].includes(options.lane)
+              ? options.lane
+              : 'sonar-remediation'
+          ) as HookInterception['lane'],
+          taskId: options.taskId,
+          command: 'postflight_oracle_verify',
+          ruleId: 'IMMUTABLE_ORACLE_GUARD' as HookInterception['ruleId'],
+          reason: `Protected files drifted during worker run: ${violationSummary}`,
+          suggestion: 'Create new separate test files instead of modifying existing tests, hooks, verification, or configs.',
+          selfCorrected: false,
+        };
+        return {
+          sessionId: completed.id,
+          status: 'failed',
+          stdout: completed.result?.stdout ?? '',
+          stderr: `[NIGHTSHIFT ORACLE VIOLATION] Protected files were altered during worker run: ${violationSummary}`,
+          durationMs: completed.result?.durationMs ?? 0,
+          exitCode: 2,
+          replay,
+          strippedEnvKeys: strippedKeys,
+          hookInterceptions: [...hookInterceptions, interception],
+          hookBridgeActive: true,
+          oracle: oracleReceipt,
+        };
+      }
+    }
+
     return {
       sessionId: completed.id,
       status: completed.status,
@@ -408,6 +454,7 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
       strippedEnvKeys: strippedKeys,
       hookInterceptions,
       hookBridgeActive: true,
+      ...(oracleReceipt ? { oracle: oracleReceipt } : {}),
     };
   } finally {
     supervisor.dispose();

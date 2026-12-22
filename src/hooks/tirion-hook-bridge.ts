@@ -6,8 +6,8 @@ import { ShiftLogger } from '../logging/shift-logger.js';
 import type { HookInterception, LaneId } from '../types.js';
 import {
   evaluateGuardrailHook,
+  type ExtendedGuardrailRuleId,
   type GuardrailResult,
-  type GuardrailRuleId,
 } from './guardrails.js';
 
 export interface TirionHookPayload {
@@ -38,6 +38,7 @@ export interface TirionHookBridgeOptions {
   readonly lane?: string;
   readonly taskId?: string;
   readonly inWorktree?: boolean;
+  readonly baselineOraclePaths?: readonly string[];
 }
 
 export interface TirionHookDecision {
@@ -47,7 +48,7 @@ export interface TirionHookDecision {
   readonly toolName: string;
   readonly action: string;
   readonly targetPath?: string;
-  readonly ruleId?: GuardrailRuleId;
+  readonly ruleId?: ExtendedGuardrailRuleId;
   readonly reason?: string;
   readonly suggestion?: string;
   readonly stderrMessage?: string;
@@ -267,6 +268,7 @@ export function evaluateTirionHookPayload(
       worktreeRoot,
       targetPath: target.targetPath ?? worktreeRoot,
       killSwitchPath: options.killSwitchPath,
+      baselineOraclePaths: options.baselineOraclePaths,
     });
     if (!guard.allowed) {
       const stderrMessage = formatBlockMessage(toolName, target.action, guard);
@@ -396,6 +398,19 @@ export function runTirionHookCli(
     }
   }
 
+  let baselineOraclePaths: string[] | undefined;
+  const baselineFile = env.NIGHTSHIFT_ORACLE_BASELINE;
+  if (baselineFile && fs.existsSync(baselineFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(baselineFile, 'utf8')) as unknown;
+      if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) {
+        baselineOraclePaths = parsed;
+      }
+    } catch {
+      // Malformed baseline file fails closed to on-disk existence check.
+    }
+  }
+
   const decision = evaluateTirionHookPayload(payload, {
     worktreeRoot: env.NIGHTSHIFT_WORKTREE_ROOT ?? payload.cwd ?? process.cwd(),
     killSwitchPath: env.NIGHTSHIFT_KILL_SWITCH_PATH,
@@ -404,6 +419,7 @@ export function runTirionHookCli(
     lane: env.NIGHTSHIFT_LANE,
     taskId: env.NIGHTSHIFT_TASK_ID,
     inWorktree: env.NIGHTSHIFT_IN_WORKTREE === 'false' ? false : true,
+    baselineOraclePaths,
   });
 
   if (!decision.allowed) {

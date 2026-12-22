@@ -4,204 +4,391 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Night Shift — Fleet Control Plane</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+  />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to fleet matrix</a>
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand">
-        <span class="pulse-dot" id="live-dot" aria-hidden="true"></span>
-        <div>
-          <p class="eyebrow">NIGHT SHIFT &bull; OMEGA + TIRION + SONARQUBE</p>
-          <h1>Autonomous 4-Lane Fleet Control Plane</h1>
+
+  <div class="app-frame" id="app-frame">
+    <header class="watch-header">
+      <canvas id="watch-meridian" class="watch-meridian" aria-hidden="true"></canvas>
+      <div class="watch-meridian-fallback" id="watch-meridian-fallback" aria-hidden="true"></div>
+
+      <div class="watch-header-inner">
+        <div class="brand-cluster">
+          <button
+            id="sidebar-toggle"
+            class="btn btn-console btn-icon-label"
+            type="button"
+            aria-expanded="true"
+            aria-controls="shift-sidebar"
+            aria-label="Toggle shift logbook"
+          >
+            <span class="hamburger-glyph" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span class="sidebar-toggle-text">Logbook</span>
+          </button>
+
+          <div class="brand-identity">
+            <div class="brand-line">
+              <span class="pulse-dot" id="live-dot" aria-hidden="true"></span>
+              <span class="brand-name">Night Shift</span>
+              <span class="brand-engine">Omega, Tirion, SonarQube</span>
+            </div>
+            <h1>Autonomous 4-Lane Fleet Control Plane</h1>
+          </div>
         </div>
-      </div>
-      <div class="header-controls">
-        <span id="mode-badge" class="badge badge-neutral">DEMO</span>
-        <span id="quality-gate-badge" class="badge badge-ok">SONAR GATE: OK</span>
-        <span id="formal-proofs-badge" class="badge badge-neutral">PROOFS: PENDING</span>
-        <a class="btn btn-secondary" href="/report" target="_blank" rel="noopener noreferrer">Morning Briefing</a>
-        <button id="kill-switch-toggle" class="btn btn-danger" type="button" aria-pressed="false">Kill Switch: OFF</button>
+
+        <div class="header-controls">
+          <span id="mode-badge" class="status-chip chip-console">Demo mode</span>
+          <span id="quality-gate-badge" class="status-chip chip-ok">Sonar gate OK</span>
+          <span id="formal-proofs-badge" class="status-chip chip-console">Proofs pending</span>
+          <a class="btn btn-console" href="/report" target="_blank" rel="noopener noreferrer">Morning Briefing</a>
+          <button
+            id="kill-switch-toggle"
+            class="btn btn-killswitch"
+            type="button"
+            aria-pressed="false"
+          >Kill Switch: OFF</button>
+        </div>
       </div>
     </header>
 
-    <section class="control-bar" aria-label="Shift execution controls">
-      <div class="control-actions">
-        <button id="btn-run-demo" class="btn btn-accent" type="button">Run Demo Shift</button>
-        <button id="btn-run-live" class="btn btn-secondary" type="button">Run Live Shift</button>
-        <button id="btn-pull-plug" class="btn btn-warn" type="button">Pull-the-Plug Test</button>
-      </div>
-      <div class="run-status-wrap" aria-live="polite">
-        <div class="run-status-top">
-          <span id="run-state-badge" class="badge badge-neutral">IDLE</span>
-          <span id="run-phase-text" class="mono-dim">Idle — ready for next shift</span>
-          <span id="run-progress-pct" class="mono accent">0%</span>
+    <div class="workspace-shell" id="workspace-shell">
+      <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+
+      <aside class="shift-sidebar" id="shift-sidebar" aria-label="Shift logbook">
+        <div class="sidebar-head">
+          <div class="sidebar-head-row">
+            <h2 class="sidebar-title">Shift logbook</h2>
+            <button
+              id="sidebar-close-mobile"
+              class="btn-close-drawer"
+              type="button"
+              aria-label="Close shift logbook"
+            >&times;</button>
+          </div>
+          <p class="sidebar-caption" id="history-count-label">Reopen any saved overnight shift</p>
         </div>
-        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="run-progressbar">
-          <div class="progress-fill" id="run-progress-fill"></div>
+
+        <div class="sidebar-live-wrap">
+          <button id="btn-view-live" class="live-watch-btn active" type="button" aria-pressed="true">
+            <span class="live-watch-dot" aria-hidden="true"></span>
+            <span class="live-watch-copy">
+              <strong>Live watch</strong>
+              <span id="sidebar-live-id" class="mono-subtle">Connected to stream</span>
+            </span>
+          </button>
         </div>
-        <p id="run-feedback" class="control-feedback" hidden></p>
-      </div>
-    </section>
 
-    <section class="telemetry-bar" aria-label="Shift telemetry">
-      <div class="metric">
-        <span class="metric-label">Shift ID</span>
-        <span class="metric-value mono" id="metric-shift">—</span>
-      </div>
-      <div class="metric">
-        <span class="metric-label">Verified Draft PRs</span>
-        <span class="metric-value mono ok" id="metric-passed">0</span>
-      </div>
-      <div class="metric">
-        <span class="metric-label">Needs Human</span>
-        <span class="metric-value mono warn" id="metric-human">0</span>
-      </div>
-      <div class="metric">
-        <span class="metric-label">Hooks Blocked</span>
-        <span class="metric-value mono accent" id="metric-hooks">0</span>
-      </div>
-      <div class="metric">
-        <span class="metric-label">Spend / Budget</span>
-        <span class="metric-value mono" id="metric-budget">$0.00 / $15.00</span>
-      </div>
-      <div class="metric">
-        <span class="metric-label">Coverage Delta</span>
-        <span class="metric-value mono ok" id="metric-coverage">0% &rarr; 0%</span>
-      </div>
-    </section>
-
-    <main id="main-content" class="control-plane">
-      <div class="primary-split">
-        <section class="panel panel-lanes" aria-labelledby="lanes-heading">
-          <div class="panel-head">
-            <h2 id="lanes-heading">4-Lane Overnight Matrix</h2>
-            <span class="mono-dim" id="checkpoint-pill">0 checkpoints</span>
-          </div>
-          <div id="lane-matrix" class="lane-grid"></div>
-        </section>
-
-        <section class="panel panel-inspector" aria-labelledby="loop-heading">
-          <div class="panel-head">
-            <div class="panel-head-title">
-              <h2 id="loop-heading">Agent Thread Inspector</h2>
-              <span class="mono-dim" id="inspector-task-id">Select a task</span>
-            </div>
-            <div id="inspector-meta-badges" class="inspector-badges"></div>
-          </div>
-
-          <div class="inspector-tabs" role="tablist" aria-label="Thread inspector views">
-            <button type="button" role="tab" class="tab-btn active" id="tab-timeline" data-tab="timeline" aria-selected="true" aria-controls="loop-inspector">Timeline</button>
-            <button type="button" role="tab" class="tab-btn" id="tab-diff" data-tab="diff" aria-selected="false" aria-controls="loop-inspector">Worktree Diff</button>
-            <button type="button" role="tab" class="tab-btn" id="tab-hooks" data-tab="hooks" aria-selected="false" aria-controls="loop-inspector">Hooks</button>
-            <button type="button" role="tab" class="tab-btn" id="tab-directives" data-tab="directives" aria-selected="false" aria-controls="loop-inspector">Directives <span id="directives-count-pill" class="tab-count">0</span></button>
-          </div>
-
-          <div id="loop-inspector" class="inspector-body" role="tabpanel" aria-labelledby="tab-timeline">
-            <p class="empty-state">Select any task card from the 4-lane matrix to inspect its Brain+Hands loop, worktree diff, hooks, and steering directives.</p>
-          </div>
-
-          <form id="steer-form" class="steer-composer" aria-label="Thread steering directive">
-            <div class="steer-composer-head">
-              <label for="steer-input" class="mono-dim">Steer / follow-up directive</label>
-              <span id="steer-target-hint" class="mono-dim">No thread selected</span>
-            </div>
-            <textarea
-              id="steer-input"
-              class="steer-textarea"
-              rows="2"
-              maxlength="2000"
-              placeholder="Send a follow-up instruction for this lane/task (always gated by guardrails &amp; kill switch)..."
-              disabled
-            ></textarea>
-            <div class="steer-controls">
-              <label class="steer-mode-label" for="steer-dispatch-mode">
-                <span class="sr-only">Directive mode</span>
-                <select id="steer-dispatch-mode" class="control-select" disabled>
-                  <option value="queue">Queue for next cycle</option>
-                  <option value="dispatch">Run scoped worker</option>
-                </select>
-              </label>
-              <button id="steer-submit-btn" class="btn btn-accent" type="submit" disabled>Send Directive</button>
-            </div>
-            <p id="steer-feedback" class="control-feedback" aria-live="polite" hidden></p>
-          </form>
-        </section>
-      </div>
-
-      <section class="panel panel-terminal" id="terminal-panel" aria-labelledby="terminal-heading">
-        <div class="panel-head terminal-head">
-          <div class="panel-head-title">
-            <h2 id="terminal-heading">Live Worker Terminal</h2>
-            <span id="terminal-stream-status" class="badge badge-neutral">CONNECTING</span>
-            <span id="terminal-line-count" class="mono-dim">0 lines</span>
-          </div>
-          <div class="terminal-toolbar">
-            <label class="toolbar-field" for="log-lane-filter">
-              <span class="sr-only">Filter by lane</span>
-              <select id="log-lane-filter" class="control-select">
-                <option value="all">All lanes</option>
-                <option value="sonar-remediation">Lane 1 · Sonar</option>
-                <option value="flaky-coverage">Lane 2 · Flaky</option>
-                <option value="dep-cve-upgrade">Lane 3 · Deps</option>
-                <option value="issue-to-pr">Lane 4 · Issues</option>
-              </select>
-            </label>
-            <label class="toolbar-field" for="log-task-filter">
-              <span class="sr-only">Filter by task</span>
-              <select id="log-task-filter" class="control-select">
-                <option value="all">All tasks</option>
-              </select>
-            </label>
-            <button id="log-match-selected-btn" class="btn btn-secondary btn-compact" type="button">Selected Task</button>
-            <button id="log-autoscroll-toggle" class="btn btn-secondary btn-compact active-toggle" type="button" aria-pressed="true">Auto-scroll: ON</button>
-            <button id="log-expand-btn" class="btn btn-secondary btn-compact" type="button" aria-pressed="false">Expand</button>
-            <button id="log-clear-btn" class="btn btn-secondary btn-compact" type="button">Clear</button>
-          </div>
+        <div class="sidebar-filters" role="group" aria-label="Filter saved shifts">
+          <button type="button" class="filter-chip active" data-history-group="all" aria-pressed="true">All</button>
+          <button type="button" class="filter-chip" data-history-group="overnight" aria-pressed="false">Overnight</button>
+          <button type="button" class="filter-chip" data-history-group="demo" aria-pressed="false">Demo</button>
+          <button type="button" class="filter-chip" data-history-group="crash-test" aria-pressed="false">Crash</button>
         </div>
-        <div id="terminal-output" class="terminal-screen" role="log" aria-live="off" aria-label="Streaming worker stdout, stderr, and shift logs"></div>
-      </section>
 
-      <div class="ops-grid">
-        <section class="panel" id="formal-proofs-panel" aria-labelledby="proofs-heading">
-          <div class="panel-head">
-            <h2 id="proofs-heading">Formal Verification &amp; AnTT Proofs</h2>
-            <span class="mono-dim" id="proofs-status-pill">Pending</span>
+        <div id="shift-history-list" class="history-list" aria-live="polite">
+          <p class="sidebar-empty">Loading shift history...</p>
+        </div>
+
+        <div class="sidebar-pager" id="history-pager" hidden>
+          <button id="history-prev-btn" class="pager-btn" type="button" aria-label="Previous shift page">Prev</button>
+          <span id="history-page-label" class="mono-subtle">1 / 1</span>
+          <button id="history-next-btn" class="pager-btn" type="button" aria-label="Next shift page">Next</button>
+        </div>
+
+        <div class="sidebar-foot">
+          <button id="btn-export-csv" class="btn btn-console btn-full" type="button">Export shift CSV</button>
+        </div>
+      </aside>
+
+      <div class="desk-stage" id="desk-stage">
+        <div id="archive-banner" class="archive-banner" role="status" hidden>
+          <span id="archive-banner-text">Viewing recorded shift snapshot.</span>
+          <button id="btn-return-live" class="btn btn-sheet btn-compact" type="button">Return to live watch</button>
+        </div>
+
+        <section class="dispatch-strip" aria-label="Shift execution controls and telemetry">
+          <div class="dispatch-top">
+            <div class="control-actions">
+              <button id="btn-run-demo" class="btn btn-primary" type="button">Run Demo Shift</button>
+              <button id="btn-run-live" class="btn btn-console" type="button" title="Live review sends tasks and patches to the configured Omega model provider and can open draft PRs.">Run Live Shift</button>
+              <button id="btn-pull-plug" class="btn btn-caution" type="button">Pull-the-Plug Test</button>
+            </div>
+
+            <div class="run-status-wrap" aria-live="polite">
+              <div class="run-status-top">
+                <span id="run-state-badge" class="status-chip chip-console">Idle</span>
+                <span id="run-phase-text" class="run-phase-text">Idle, ready for next shift</span>
+                <span id="run-progress-pct" class="mono-value">0%</span>
+              </div>
+              <div
+                class="progress-track"
+                role="progressbar"
+                aria-label="Shift progress"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+                id="run-progressbar"
+              >
+                <div class="progress-fill" id="run-progress-fill"></div>
+              </div>
+              <p id="run-feedback" class="control-feedback" hidden></p>
+            </div>
           </div>
-          <div id="formal-proofs-feed" class="feed-list"></div>
+
+          <div class="telemetry-ledger" aria-label="Shift telemetry">
+            <div class="ledger-cell">
+              <span class="ledger-label">Shift</span>
+              <span class="ledger-value mono" id="metric-shift">—</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Verified draft PRs</span>
+              <span class="ledger-value mono tone-ok" id="metric-passed">0</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Needs review</span>
+              <span class="ledger-value mono tone-warn" id="metric-human">0</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Hooks blocked</span>
+              <span class="ledger-value mono tone-amber" id="metric-hooks">0</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Spend / budget</span>
+              <span class="ledger-value mono" id="metric-budget">$0.00 / $15.00</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Coverage delta</span>
+              <span class="ledger-value mono tone-ok" id="metric-coverage">0% to 0%</span>
+            </div>
+          </div>
         </section>
 
-        <section class="panel" aria-labelledby="hooks-heading">
-          <div class="panel-head">
-            <h2 id="hooks-heading">Guardrail Hook Interceptions</h2>
-            <span class="mono-dim">Pre-exec explanations</span>
-          </div>
-          <div id="hook-feed" class="feed-list"></div>
-        </section>
+        <main id="main-content" class="control-plane">
+          <div class="primary-split">
+            <section class="sheet panel-lanes" aria-labelledby="lanes-heading">
+              <div class="sheet-head">
+                <div>
+                  <h2 id="lanes-heading">4-Lane Overnight Matrix</h2>
+                  <p class="sheet-sub" id="checkpoint-pill">0 checkpoint events</p>
+                </div>
+                <span class="lane-legend" id="lane-summary-pill">4 lanes ready</span>
+              </div>
+              <div id="lane-matrix" class="lane-bay"></div>
+            </section>
 
-        <section class="panel" aria-labelledby="audit-heading">
-          <div class="panel-head">
-            <h2 id="audit-heading">Crash &amp; Checkpoint Audit</h2>
-            <span class="mono-dim" id="resume-badge">0 skipped on resume</span>
-          </div>
-          <div id="checkpoint-feed" class="feed-list"></div>
-        </section>
+            <section class="sheet panel-inspector" id="inspector-panel" aria-labelledby="loop-heading">
+              <div class="sheet-head">
+                <div class="sheet-head-main">
+                  <h2 id="loop-heading">Agent Thread Inspector</h2>
+                  <span class="mono-sheet-muted" id="inspector-task-id">Select a task</span>
+                </div>
+                <div class="panel-tools">
+                  <div id="inspector-meta-badges" class="inspector-badges"></div>
+                  <div class="focus-actions">
+                    <button
+                      id="inspector-dock-btn"
+                      class="btn-tool"
+                      type="button"
+                      aria-pressed="false"
+                      aria-label="Focus inspector beside logbook"
+                      title="Focus beside logbook"
+                    >Focus</button>
+                    <button
+                      id="inspector-full-btn"
+                      class="btn-tool"
+                      type="button"
+                      aria-pressed="false"
+                      aria-label="Open inspector in full screen"
+                      title="Full screen"
+                    >Full screen</button>
+                  </div>
+                </div>
+              </div>
 
-        <section class="panel" id="delivery-panel" aria-labelledby="delivery-heading">
-          <div class="panel-head">
-            <h2 id="delivery-heading">Morning Report Delivery</h2>
-            <span class="mono-dim" id="delivery-status-pill">Checking...</span>
+              <div class="inspector-tabs" role="tablist" aria-label="Thread inspector views">
+                <button type="button" role="tab" class="tab-btn active" id="tab-timeline" data-tab="timeline" aria-selected="true" aria-controls="loop-inspector">Timeline</button>
+                <button type="button" role="tab" class="tab-btn" id="tab-loop" data-tab="loop" aria-selected="false" aria-controls="loop-inspector">Brain + Hands</button>
+                <button type="button" role="tab" class="tab-btn" id="tab-diff" data-tab="diff" aria-selected="false" aria-controls="loop-inspector">Worktree Diff</button>
+                <button type="button" role="tab" class="tab-btn" id="tab-hooks" data-tab="hooks" aria-selected="false" aria-controls="loop-inspector">Hooks</button>
+                <button type="button" role="tab" class="tab-btn" id="tab-directives" data-tab="directives" aria-selected="false" aria-controls="loop-inspector">Directives <span id="directives-count-pill" class="tab-count">0</span></button>
+              </div>
+
+              <div id="loop-inspector" class="inspector-body" role="tabpanel" aria-labelledby="tab-timeline">
+                <p class="empty-state">Select any task from the 4-lane matrix to inspect its verification loop, worktree diff, guardrails, and steering directives.</p>
+              </div>
+
+              <form id="steer-form" class="steer-composer" aria-label="Thread steering directive">
+                <div class="steer-composer-head">
+                  <label for="steer-input" class="composer-label">Steer or follow-up directive</label>
+                  <span id="steer-target-hint" class="mono-sheet-muted">No thread selected</span>
+                </div>
+                <textarea
+                  id="steer-input"
+                  class="steer-textarea"
+                  rows="2"
+                  maxlength="2000"
+                  placeholder="Write a scoped follow-up instruction for this task (gated by guardrails and kill switch)..."
+                  disabled
+                ></textarea>
+                <div class="steer-controls">
+                  <label class="steer-mode-label" for="steer-dispatch-mode">
+                    <span class="sr-only">Directive mode</span>
+                    <select id="steer-dispatch-mode" class="sheet-select" disabled>
+                      <option value="queue">Queue for next cycle</option>
+                      <option value="dispatch">Run scoped worker</option>
+                    </select>
+                  </label>
+                  <button id="steer-submit-btn" class="btn btn-sheet-primary" type="submit" disabled>Send directive</button>
+                </div>
+                <p id="steer-feedback" class="sheet-feedback" aria-live="polite" hidden></p>
+              </form>
+            </section>
           </div>
-          <div id="delivery-channels" class="feed-list"></div>
-          <div class="delivery-actions">
-            <button id="deliver-dry-run-btn" class="btn btn-secondary" type="button">Preview (Dry Run)</button>
-            <button id="deliver-now-btn" class="btn btn-accent" type="button">Send Now</button>
+
+          <section class="console-well panel-terminal" id="terminal-panel" aria-labelledby="terminal-heading">
+            <div class="well-head">
+              <div class="well-head-title">
+                <h2 id="terminal-heading">Live Worker Terminal</h2>
+                <span id="terminal-stream-status" class="status-chip chip-console">Connecting</span>
+                <span id="terminal-line-count" class="mono-subtle">0 lines</span>
+              </div>
+              <div class="terminal-toolbar">
+                <label class="toolbar-field" for="log-lane-filter">
+                  <span class="sr-only">Filter by lane</span>
+                  <select id="log-lane-filter" class="console-select">
+                    <option value="all">All lanes</option>
+                    <option value="sonar-remediation">Lane 1: Sonar</option>
+                    <option value="flaky-coverage">Lane 2: Flaky</option>
+                    <option value="dep-cve-upgrade">Lane 3: Deps</option>
+                    <option value="issue-to-pr">Lane 4: Issues</option>
+                  </select>
+                </label>
+                <label class="toolbar-field" for="log-task-filter">
+                  <span class="sr-only">Filter by task</span>
+                  <select id="log-task-filter" class="console-select">
+                    <option value="all">All tasks</option>
+                  </select>
+                </label>
+                <button id="log-match-selected-btn" class="btn btn-console btn-compact" type="button">Selected task</button>
+                <button id="log-autoscroll-toggle" class="btn btn-console btn-compact active-toggle" type="button" aria-pressed="true">Auto-scroll: ON</button>
+                <button id="log-expand-btn" class="btn btn-console btn-compact" type="button" aria-pressed="false">Expand</button>
+                <button id="terminal-full-btn" class="btn btn-console btn-compact" type="button" aria-pressed="false" aria-label="Open live worker terminal in full screen">Full screen</button>
+                <button id="log-clear-btn" class="btn btn-console btn-compact" type="button">Clear</button>
+              </div>
+            </div>
+            <div id="terminal-output" class="terminal-screen" role="log" aria-live="off" aria-label="Streaming worker stdout, stderr, and shift logs"></div>
+          </section>
+
+          <div class="ops-grid">
+            <section class="sheet" id="morning-decisions-panel" aria-labelledby="decisions-heading">
+              <div class="sheet-head">
+                <div>
+                  <h2 id="decisions-heading">Morning Decisions (One Line Each)</h2>
+                  <p class="sheet-sub">Answer escalations in one line, then promote into tonight&rsquo;s contract</p>
+                </div>
+                <span class="status-chip chip-sheet-neutral" id="decisions-status-pill">0 pending</span>
+              </div>
+              <div id="morning-decisions-feed" class="sheet-feed"></div>
+              <div class="delivery-actions">
+                <button id="promote-decisions-btn" class="btn btn-sheet-primary" type="button">Promote Answers to Tonight&rsquo;s Contract</button>
+              </div>
+              <p id="decisions-feedback" class="sheet-feedback" aria-live="polite" hidden></p>
+            </section>
+
+            <section class="sheet" id="authority-contract-panel" aria-labelledby="authority-heading">
+              <div class="sheet-head">
+                <div>
+                  <h2 id="authority-heading">Pre-Shift Authority Contract</h2>
+                  <p class="sheet-sub">Lock budget authority and upfront decisions before sleep</p>
+                </div>
+                <span class="status-chip chip-sheet-neutral" id="authority-status-pill">Loading</span>
+              </div>
+              <form id="kickoff-form" class="kickoff-form" aria-label="Pre-shift authority charter">
+                <label class="kickoff-field" for="kickoff-mode">
+                  <span class="proof-label">Apply decisions to</span>
+                  <select id="kickoff-mode" class="sheet-select">
+                    <option value="demo">Demo shifts</option>
+                    <option value="live">Live shifts</option>
+                  </select>
+                </label>
+                <div class="kickoff-row">
+                  <label class="kickoff-field" for="kickoff-budget-input">
+                    <span class="proof-label">Spending authority (USD)</span>
+                    <input id="kickoff-budget-input" class="sheet-input" type="number" min="0.01" max="500" step="0.01" value="15" required />
+                  </label>
+                  <label class="kickoff-field" for="kickoff-lanes-input">
+                    <span class="proof-label">Max parallel worktrees</span>
+                    <select id="kickoff-lanes-input" class="sheet-select">
+                      <option value="1">1 worktree</option>
+                      <option value="2">2 worktrees</option>
+                      <option value="3">3 worktrees</option>
+                      <option value="4" selected>4 worktrees</option>
+                    </select>
+                  </label>
+                </div>
+                <div id="kickoff-questions-feed" class="sheet-feed"></div>
+                <div class="delivery-actions">
+                  <button id="kickoff-lock-btn" class="btn btn-sheet-primary" type="submit" disabled>Lock Pre-Shift Contract</button>
+                </div>
+                <p id="kickoff-feedback" class="sheet-feedback" aria-live="polite" hidden></p>
+              </form>
+            </section>
+
+            <section class="sheet" id="formal-proofs-panel" aria-labelledby="proofs-heading">
+              <div class="sheet-head">
+                <h2 id="proofs-heading">Formal Verification &amp; AnTT Proofs</h2>
+                <span class="status-chip chip-sheet-neutral" id="proofs-status-pill">Pending</span>
+              </div>
+              <div id="formal-proofs-feed" class="sheet-feed"></div>
+            </section>
+
+            <section class="sheet" aria-labelledby="hooks-heading">
+              <div class="sheet-head">
+                <div>
+                  <h2 id="hooks-heading">Guardrail Hook Interceptions</h2>
+                  <p class="sheet-sub">Pre-execution blocks and recovery paths</p>
+                </div>
+                <span class="mono-sheet-muted" id="hooks-count-pill">0 blocked</span>
+              </div>
+              <div id="hook-feed" class="sheet-feed"></div>
+              <div class="sheet-pager" id="hooks-pager" hidden></div>
+            </section>
+
+            <section class="sheet" aria-labelledby="audit-heading">
+              <div class="sheet-head">
+                <div>
+                  <h2 id="audit-heading">Crash &amp; Checkpoint Audit</h2>
+                  <p class="sheet-sub" id="resume-badge">0 skipped on resume</p>
+                </div>
+              </div>
+              <div id="checkpoint-feed" class="sheet-feed"></div>
+              <div class="sheet-pager" id="checkpoints-pager" hidden></div>
+            </section>
+
+            <section class="sheet" id="delivery-panel" aria-labelledby="delivery-heading">
+              <div class="sheet-head">
+                <h2 id="delivery-heading">Morning Report Delivery</h2>
+                <span class="mono-sheet-muted" id="delivery-status-pill">Checking...</span>
+              </div>
+              <div id="delivery-channels" class="sheet-feed"></div>
+              <div class="delivery-actions">
+                <button id="deliver-dry-run-btn" class="btn btn-sheet" type="button">Preview (Dry Run)</button>
+                <button id="deliver-now-btn" class="btn btn-sheet-primary" type="button">Send Now</button>
+              </div>
+              <div id="delivery-receipt-feed" class="sheet-feed"></div>
+            </section>
           </div>
-          <div id="delivery-receipt-feed" class="feed-list"></div>
-        </section>
+        </main>
       </div>
-    </main>
+    </div>
   </div>
   <script src="/app.js"></script>
 </body>

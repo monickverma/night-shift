@@ -5,6 +5,8 @@ export default defineConfig({
     include: ['tests/**/*.test.ts'],
     exclude: ['node_modules/**', 'dist/**', 'demo-target/**', '.nightshift/**'],
     environment: 'node',
+    // The integration suites also spawn Git and sandboxed Node workers.
+    maxWorkers: process.platform === 'win32' ? 2 : undefined,
     globals: true,
     coverage: {
       provider: 'v8',

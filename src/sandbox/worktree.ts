@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { evaluateGuardrailHook } from '../hooks/guardrails.js';
+import { isProtectedPath, isTestFilePath } from '../hooks/oracle.js';
 import {
   cleanupWorktreeKernel,
   type CleanupWorktreeDecision,
@@ -146,13 +148,14 @@ function getErrorOutput(err: unknown): string {
   return `${err.message}\n${stderrText}`;
 }
 
-function runGit(args: readonly string[], cwd: string): string {
+function runGit(args: readonly string[], cwd: string, indexFile?: string): string {
   const gitExecutable = resolveSystemBinary('git');
   const maxAttempts = 4;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       return execFileSync(gitExecutable, [...args], {
         cwd,
+        ...(indexFile ? { env: { ...process.env, GIT_INDEX_FILE: indexFile } } : {}),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       }).trim();
@@ -340,7 +343,50 @@ export function getWorktreeDiff(worktreePath: string): string {
   }
 }
 
+const REVIEW_DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-renames', '--full-index'];
+
+/** Include commits, staged edits and new files without changing the worker's index. */
+export function getReviewDiff(worktreePath: string): string {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-review-'));
+  const index = path.join(temp, 'index');
+  try {
+    const base = resolveBaseRef(worktreePath);
+    runGit(['read-tree', 'HEAD'], worktreePath, index);
+    runGit(['add', '-A', '--', '.'], worktreePath, index);
+    return runGit(['diff', '--cached', ...REVIEW_DIFF_FLAGS, base, '--'], worktreePath, index);
+  } catch {
+    // An empty diff always fails independent review.
+    return '';
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+function extractDiffPaths(diff: string): string[] {
+  const paths = new Set<string>();
+  const headerRe = /^diff --git a\/(.+?) b\/(.+)$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = headerRe.exec(diff)) !== null) {
+    paths.add(m[1]);
+    paths.add(m[2]);
+  }
+  const aRe = /^--- a\/(.+)$/gm;
+  while ((m = aRe.exec(diff)) !== null) paths.add(m[1]);
+  const bRe = /^\+\+\+ b\/(.+)$/gm;
+  while ((m = bRe.exec(diff)) !== null) paths.add(m[1]);
+  return [...paths];
+}
+
+function isNewTestFileInDiff(diff: string, filePath: string): boolean {
+  const normalized = filePath.replaceAll('\\', '/');
+  if (!normalized.startsWith('tests/') || !isTestFilePath(normalized)) return false;
+  const escaped = filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const newFileRe = new RegExp(`^diff --git a\\/${escaped} b\\/${escaped}\\r?\\nnew file mode`, 'm');
+  return newFileRe.test(diff);
+}
+
 export function openDraftPr(input: {
+  readonly reviewedDiff?: string;
   readonly worktreePath: string;
   readonly branch: string;
   readonly title: string;
@@ -359,6 +405,17 @@ export function openDraftPr(input: {
     throw new Error(`Guardrail blocked PR push (${guard.ruleId}): ${guard.reason}`);
   }
 
+  if (input.reviewedDiff) {
+    const alteredProtected = extractDiffPaths(input.reviewedDiff)
+      .filter((p) => isProtectedPath(p, input.worktreePath))
+      .filter((p) => !isNewTestFileInDiff(input.reviewedDiff!, p));
+    if (alteredProtected.length > 0) {
+      throw new Error(
+        `Oracle guard blocked publication: protected files modified in diff — ${alteredProtected.join(', ')}`,
+      );
+    }
+  }
+
   if (input.dryRun) {
     return {
       created: false,
@@ -367,6 +424,11 @@ export function openDraftPr(input: {
     };
   }
 
+  if (input.reviewedDiff !== undefined &&
+      (!input.reviewedDiff || runGit(['branch', '--show-current'], input.worktreePath) !== input.branch ||
+       getReviewDiff(input.worktreePath) !== input.reviewedDiff)) {
+    throw new Error('Refusing to publish a branch or patch that changed after review.');
+  }
   const statusOut = runGit(['status', '--porcelain'], input.worktreePath);
   if (statusOut.length > 0) {
     runGit(['add', '-A'], input.worktreePath);
@@ -383,6 +445,10 @@ export function openDraftPr(input: {
     };
   }
 
+  if (input.reviewedDiff !== undefined &&
+      runGit(['diff', ...REVIEW_DIFF_FLAGS, baseRef, 'HEAD', '--'], input.worktreePath) !== input.reviewedDiff) {
+    throw new Error('Committed changes differ from the independently reviewed patch.');
+  }
   runGit(['push', '-u', 'origin', input.branch], input.worktreePath);
   const ghExecutable = resolveSystemBinary('gh');
   const prUrl = execFileSync(

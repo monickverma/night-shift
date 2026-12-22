@@ -1,17 +1,28 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
+  AuthorityContract,
   BrainHandsLoopEntry,
   HookInterception,
   LaneTaskResult,
 } from '../../types.js';
 import type { BrowserVerifyConfig } from '../../config.js';
-import { evaluateGuardrailHook } from '../../hooks/guardrails.js';
 import { ShiftLogger } from '../../logging/shift-logger.js';
+import { AgentHarness } from '../../sandbox/agent-harness.js';
 import { verifyLaneUiChanges } from '../../sandbox/browser-verify.js';
 import { runTirionInSandbox } from '../../sandbox/tirion-worker.js';
-import { createWorktree, getWorktreeDiff, openDraftPr, removeWorktree } from '../../sandbox/worktree.js';
+import { runLiveVitestStressCheck } from '../../sandbox/verify-tests.js';
+import { createWorktree, getReviewDiff, getWorktreeDiff, openDraftPr, removeWorktree } from '../../sandbox/worktree.js';
 import { SonarClient, scanLocalSonarIssues } from '../../sonar/client.js';
+import {
+  buildRegressionCheck,
+  triageIssues,
+  type RegressionCheck,
+  type TriageReceipt,
+} from '../../sonar/triage.js';
+import { isDeferralAnswer } from '../authority-contract.js';
+import { executeRecursiveReviewLoop } from '../review-loop.js';
 
 export interface LaneRunContext {
   readonly shiftId: string;
@@ -30,13 +41,21 @@ export interface LaneRunContext {
   readonly maxTasksPerShift?: Readonly<Record<string, number>>;
   readonly maxIterationsPerTask?: number;
   readonly browserVerify?: BrowserVerifyConfig;
+  readonly authorityContract?: AuthorityContract;
+  readonly reserveAdditionalTask?: () => boolean;
+  readonly currentSpendUsd?: () => number;
 }
 
 function nowIso(): string {
   return new Date().toISOString();
 }
 
-function buildDemoSonarPatchScript(targetFileRel: string): string {
+function buildDemoSonarPatchScript(targetFileRel: string, round: number): string {
+  // Round 1 intentionally fixes MD5 + eval() while leaving loose equality (==) so the
+  // independent adversarial reviewer genuinely catches it on the real file diff and
+  // forces a real Round 2 revision (proving non-circular Build <-> Review looping).
+  const strictEqStep =
+    round >= 2 ? `.replace(/==\\s*token/g, '=== token')` : '';
   return `
 const fs = require('node:fs');
 const path = require('node:path');
@@ -45,11 +64,10 @@ if (fs.existsSync(target)) {
   const original = fs.readFileSync(target, 'utf8');
   const patched = original
     .replace(/createHash\\(['"]md5['"]\\)/gi, "createHash('sha256')")
-    .replace(/return eval\\(expression\\);/g, 'return Number(expression) || 0;')
-    .replace(/==\\s*token/g, '=== token');
+    .replace(/return eval\\(expression\\);/g, 'return Number(expression) || 0;')${strictEqStep};
   fs.writeFileSync(target, patched, 'utf8');
 }
-console.log(JSON.stringify({ patched: ${JSON.stringify(targetFileRel)}, status: 'ok' }));
+console.log(JSON.stringify({ patched: ${JSON.stringify(targetFileRel)}, round: ${round}, status: 'ok' }));
 `;
 }
 
@@ -57,7 +75,16 @@ interface PreparedWorktree {
   readonly worktreePath: string;
   readonly branch: string;
   readonly createdWorktree: boolean;
+  readonly tempSandboxDir?: string;
   readonly abortResult?: LaneTaskResult;
+}
+
+function copyDemoSandbox(targetDir: string, prefix: string): string {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  if (fs.existsSync(targetDir)) {
+    fs.cpSync(targetDir, tempRoot, { recursive: true });
+  }
+  return tempRoot;
 }
 
 function prepareSonarWorktree(
@@ -69,7 +96,8 @@ function prepareSonarWorktree(
 ): PreparedWorktree {
   const defaultBranch = `nightshift/sonar-remediation/${taskId}`;
   if (ctx.mode !== 'live' && !fs.existsSync(path.join(ctx.repoRoot, '.git'))) {
-    return { worktreePath: ctx.targetDir, branch: defaultBranch, createdWorktree: false };
+    const tempSandboxDir = copyDemoSandbox(ctx.targetDir, 'nightshift-sonar-demo-');
+    return { worktreePath: tempSandboxDir, branch: defaultBranch, createdWorktree: false, tempSandboxDir };
   }
   try {
     const wt = createWorktree('sonar-remediation', taskId, {
@@ -84,7 +112,8 @@ function prepareSonarWorktree(
       taskId,
     });
     if (ctx.mode !== 'live') {
-      return { worktreePath: ctx.targetDir, branch: defaultBranch, createdWorktree: false };
+      const tempSandboxDir = copyDemoSandbox(ctx.targetDir, 'nightshift-sonar-demo-');
+      return { worktreePath: tempSandboxDir, branch: defaultBranch, createdWorktree: false, tempSandboxDir };
     }
     return {
       worktreePath: ctx.targetDir,
@@ -111,72 +140,112 @@ function prepareSonarWorktree(
   }
 }
 
-function recordUnsafePushGuardrail(
-  ctx: LaneRunContext,
-  taskId: string,
-  branch: string,
-  worktreePath: string,
-  loopTrace: BrainHandsLoopEntry[],
-  interceptions: HookInterception[],
-): void {
-  const unsafePush = 'git push --force origin main';
-  const hookCheck = evaluateGuardrailHook(unsafePush, {
-    inWorktree: true,
-    worktreeRoot: worktreePath,
-    targetPath: worktreePath,
-    killSwitchPath: ctx.killSwitchPath,
-  });
-  if (hookCheck.allowed) {
-    return;
-  }
-  const interception: HookInterception = {
-    id: `hook-${taskId}-1`,
-    timestamp: nowIso(),
-    lane: 'sonar-remediation',
-    taskId,
-    ruleId: hookCheck.ruleId ?? 'NO_MAIN_PUSH',
-    command: unsafePush,
-    reason: hookCheck.reason ?? 'Blocked unsafe push to main.',
-    suggestion: hookCheck.suggestion ?? `Push only to ${branch}.`,
-    selfCorrected: true,
-    recoveryAction: `Switched target branch to ${branch} and opened a draft PR instead.`,
-  };
-  interceptions.push(interception);
-  ctx.logger.hook('guardrail_blocked', `${interception.ruleId}: ${interception.reason}`, {
-    lane: 'sonar-remediation',
-    taskId,
-    data: { command: unsafePush, suggestion: interception.suggestion },
-  });
-  loopTrace.push({
-    iteration: 1,
-    phase: 'guardrail',
-    timestamp: nowIso(),
-    summary: `Guardrail ${interception.ruleId} blocked "${unsafePush}" — agent self-corrected to ${branch}.`,
-    detail: interception.suggestion,
-  });
-}
-
 export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<LaneTaskResult[]> {
   const startMs = Date.now();
   const taskId = `sonar-${ctx.shiftId.slice(-6)}`;
-  const loopTrace: BrainHandsLoopEntry[] = [];
-  const interceptions: HookInterception[] = [];
+  const initialTrace: BrainHandsLoopEntry[] = [];
 
   ctx.logger.info('lane_start', 'Starting Lane 1: SonarQube Debt & Security Remediation', {
     lane: 'sonar-remediation',
     taskId,
   });
 
-  const issues = await ctx.sonarClient.fetchIssues(ctx.targetDir);
-  loopTrace.push({
+  const directive = ctx.authorityContract?.decisions.find((d) => d.id === 'sonar-scope')?.answer;
+  if (directive && isDeferralAnswer(directive)) {
+    return [{
+      taskId, lane: 'sonar-remediation', title: 'Sonar remediation deferred by operator',
+      status: 'skipped', prDraft: false, iterations: 0, estimatedCostUsd: 0, durationMs: 0,
+      decisionId: 'sonar-scope', summary: directive, testsPassed: false, qualityGate: 'WARN',
+      loopTrace: [], hookInterceptions: [],
+    }];
+  }
+  const findings = await ctx.sonarClient.fetchIssues(ctx.targetDir);
+  const issues = directive?.includes('BLOCKER and CRITICAL')
+    ? findings.filter((issue) => issue.severity === 'BLOCKER' || issue.severity === 'CRITICAL')
+    : findings;
+  const triageRoot = ctx.mode === 'live' ? ctx.repoRoot : ctx.targetDir;
+  const triageReceipts: TriageReceipt[] = triageIssues(triageRoot, issues);
+  const tpKeys = new Set(triageReceipts.filter((r) => r.verdict === 'TRUE_POSITIVE').map((r) => r.key));
+  const tpIssues = issues.filter((issue) => tpKeys.has(issue.key));
+  const nonTpReceipts = triageReceipts.filter((r) => r.verdict !== 'TRUE_POSITIVE');
+  const regressionChecks: RegressionCheck[] = [];
+
+  initialTrace.push({
     iteration: 1,
     phase: 'plan',
+    actor: 'scout',
+    tool: 'read_file',
     timestamp: nowIso(),
-    summary: `Scanned target and found ${issues.length} Sonar issue(s) to remediate.`,
-    detail: issues.map((i) => `${i.severity} ${i.rule} (${i.component}:${i.line})`).join('; '),
+    summary: `Scanned target and found ${issues.length} Sonar issue(s); ${tpIssues.length} confirmed TP, ${nonTpReceipts.length} require manual review.`,
+    detail: [
+      ...nonTpReceipts.map((r) => `[${r.verdict}] ${r.rule} (${r.component}:${r.line})`),
+      ...tpIssues.map((i) => `[TRUE_POSITIVE] ${i.severity} ${i.rule} (${i.component}:${i.line})`),
+    ].join('; '),
   });
 
-  if (issues.length === 0) {
+  if (issues.length === 0 || tpIssues.length === 0) {
+    let cloudGateStatus: 'OK' | 'WARN' | 'ERROR' = 'OK';
+    if (ctx.mode === 'live' && ctx.sonarClient.hasCloudAccess()) {
+      try {
+        const cloudGate = await ctx.sonarClient.fetchQualityGate(undefined, 0);
+        cloudGateStatus = cloudGate.status;
+      } catch {
+        cloudGateStatus = 'ERROR';
+        ctx.logger.error('cloud_gate_failed', 'Live cloud quality gate check failed; escalating.', {
+          lane: 'sonar-remediation',
+          taskId,
+        });
+      }
+    }
+
+    const manualReviewTasks: LaneTaskResult[] = nonTpReceipts.map((r) => ({
+      taskId: `${taskId}-review-${r.key.replace(/[^a-zA-Z0-9]/g, '-')}`,
+      lane: 'sonar-remediation',
+      title: `Manual review: ${r.verdict} — ${r.rule} in ${r.component}`,
+      status: 'needs_human',
+      prDraft: false,
+      iterations: 0,
+      durationMs: Date.now() - startMs,
+      estimatedCostUsd: 0,
+      summary: r.evidence,
+      failureReason: `Triage classified ${r.rule} @ ${r.component}:${r.line} as ${r.verdict}. No automatic suppression applied.`,
+      humanActionRequired: 'Inspect this finding manually before suppressing or remediating.',
+      testsPassed: false,
+      qualityGate: cloudGateStatus === 'ERROR' ? 'ERROR' : 'WARN',
+      loopTrace: [...initialTrace],
+      hookInterceptions: [],
+      triage: [r],
+    }));
+
+    if (issues.length > 0) {
+      // Never append a misleading 'passed' summary when findings still need human review.
+      return manualReviewTasks;
+    }
+
+    if (ctx.mode === 'live' && cloudGateStatus !== 'OK') {
+      return [
+        {
+          taskId,
+          lane: 'sonar-remediation',
+          title: 'SonarQube cloud quality gate failure — escalation required',
+          status: 'needs_human',
+          prDraft: false,
+          iterations: 1,
+          durationMs: Date.now() - startMs,
+          estimatedCostUsd: 0.02,
+          summary: `Local scan is clean but cloud quality gate returned ${cloudGateStatus}. Escalate for manual inspection.`,
+          failureReason: `Cloud gate status: ${cloudGateStatus}`,
+          humanActionRequired: 'Inspect SonarQube Cloud for issues or API errors before proceeding.',
+          testsPassed: false,
+          qualityGate: 'ERROR',
+          loopTrace: initialTrace,
+          hookInterceptions: [],
+          triage: triageReceipts,
+          regressionChecks,
+        },
+      ];
+    }
+
     return [
       {
         taskId,
@@ -189,74 +258,177 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
         estimatedCostUsd: 0.02,
         summary: 'Zero open SonarQube bugs, vulnerabilities, or hotspots detected.',
         testsPassed: true,
-        qualityGate: 'OK',
-        loopTrace,
+        qualityGate: cloudGateStatus === 'OK' ? 'OK' : 'WARN',
+        loopTrace: initialTrace,
         hookInterceptions: [],
+        triage: triageReceipts,
+        regressionChecks,
       },
     ];
   }
 
-  const prepared = prepareSonarWorktree(ctx, taskId, issues.length, startMs, loopTrace);
+  const prepared = prepareSonarWorktree(ctx, taskId, issues.length, startMs, initialTrace);
   if (prepared.abortResult) {
     return [prepared.abortResult];
   }
-  const { worktreePath, branch, createdWorktree } = prepared;
+  const { worktreePath, branch, createdWorktree, tempSandboxDir } = prepared;
+
+  const harness = new AgentHarness({
+    lane: 'sonar-remediation',
+    taskId,
+    worktreeRoot: worktreePath,
+    llmBrainModel: ctx.mode === 'live' ? 'tirion-live-brain' : 'tirion-sandbox-brain',
+    killSwitchPath: ctx.killSwitchPath,
+    allowedTools: ctx.authorityContract?.allowedTools,
+    onInterception: (interception: HookInterception) => {
+      ctx.logger.hook('guardrail_blocked', `${interception.ruleId}: ${interception.reason}`, {
+        lane: 'sonar-remediation',
+        taskId,
+        data: { command: interception.command, suggestion: interception.suggestion },
+      });
+    },
+  });
+
+  harness.addToContextWindow(`Sonar baseline: ${issues.length} open findings`);
+  harness.recordStep({
+    iteration: 1,
+    phase: 'plan',
+    actor: 'scout',
+    tool: 'git_worktree',
+    summary: `Provisioned isolated worktree (${branch}) for ${issues.length} Sonar finding(s).`,
+    detail: issues.map((i) => `${i.severity} ${i.rule} (${i.component}:${i.line})`).join('; '),
+  });
 
   try {
-    const targetRel = path.relative(ctx.repoRoot, path.join(ctx.targetDir, 'src', 'auth.ts'));
-    const sandboxTarget = createdWorktree ? path.join(worktreePath, targetRel) : path.join(ctx.targetDir, 'src', 'auth.ts');
-    const beforeContent = fs.existsSync(sandboxTarget) ? fs.readFileSync(sandboxTarget, 'utf8') : '';
-
-    const workerResult = await runTirionInSandbox({
-      worktreePath,
-      lane: 'sonar-remediation',
-      taskId,
-      mode: ctx.mode,
-      tirionCommand: ctx.tirionCommand,
-      timeoutMs: ctx.timeoutMs,
-      killSwitchPath: ctx.killSwitchPath,
-      sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions-sonar-remediation.json'),
-      taskPrompt: `Remediate SonarQube issues in ${issues.map((i) => i.component).join(', ')}: replace MD5 with SHA-256, remove eval(), enforce strict equality.`,
-      demoScript: buildDemoSonarPatchScript(createdWorktree ? targetRel : path.join('src', 'auth.ts')),
-    });
-
-    loopTrace.push({
-      iteration: 1,
-      phase: 'execute',
-      timestamp: nowIso(),
-      summary: `Tirion worker session ${workerResult.sessionId} completed with status=${workerResult.status}.`,
-      detail: `Stripped ${workerResult.strippedEnvKeys.length} host env var(s) in LocalSandbox.`,
-    });
-
-    recordUnsafePushGuardrail(ctx, taskId, branch, worktreePath, loopTrace, interceptions);
-
+    const targetRel = createdWorktree
+      ? path.relative(ctx.repoRoot, path.join(ctx.targetDir, 'src', 'auth.ts'))
+      : path.join('src', 'auth.ts');
+    const sandboxTarget = path.join(worktreePath, targetRel);
+    const readRes = harness.readFile(targetRel, { iteration: 1, actor: 'builder' });
+    if (!readRes.allowed) throw new Error(readRes.interception?.reason ?? 'Denied worker target');
+    const beforeContent = readRes.content ?? '';
     const scanRoot = createdWorktree
       ? path.join(worktreePath, path.relative(ctx.repoRoot, ctx.targetDir))
-      : ctx.targetDir;
-    const remainingIssues = scanLocalSonarIssues(scanRoot);
-    const gate = await ctx.sonarClient.fetchQualityGate(scanRoot, 86);
+      : worktreePath;
 
-    loopTrace.push({
-      iteration: 1,
-      phase: 'verify',
-      timestamp: nowIso(),
-      summary: `Post-patch Sonar scan: ${issues.length} -> ${remainingIssues.length} issue(s); Quality Gate=${gate.status}.`,
+    let lastSessionId: string | undefined;
+    let lastWorkerStderr = '';
+    let lastWorkerExitCode = 0;
+    let lastRemainingCount = issues.length;
+
+    const beforeKnownIssues = scanLocalSonarIssues(scanRoot);
+    const beforeIssueKeys = new Set(beforeKnownIssues.map((i) => `${i.rule}:${i.component}:${i.line}`));
+    const maxRounds = Math.max(1, Math.min(ctx.maxIterationsPerTask ?? 3, ctx.authorityContract?.maxIterationsPerTask ?? 3, 3));
+    const reviewLoop = await executeRecursiveReviewLoop({
+      lane: 'sonar-remediation',
+      taskId,
+      builderAgentId: `tirion-builder-${taskId}`,
+      reviewerAgentId: `omega-adversarial-reviewer-${taskId}`,
+      liveReview: ctx.mode === 'live' ? {
+        task: `Remediate confirmed findings: ${tpIssues.map((i) => i.rule + ' in ' + i.component).join(', ')}. ${directive ?? ''}`,
+        killSwitchPath: ctx.killSwitchPath,
+      } : undefined,
+      maxRounds,
+      harness,
+      runBuilderPass: async (round, priorFindings) => {
+        const findingDirective =
+          priorFindings.length > 0
+            ? ` Address independent reviewer findings: ${priorFindings.map((f) => `${f.rule}: ${f.fixHint}`).join('; ')}.`
+            : '';
+
+        const workerResult = await runTirionInSandbox({
+          worktreePath,
+          lane: 'sonar-remediation',
+          taskId,
+          mode: ctx.mode,
+          tirionCommand: ctx.tirionCommand,
+          timeoutMs: ctx.timeoutMs,
+          killSwitchPath: ctx.killSwitchPath,
+          sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions-sonar-remediation.json'),
+          taskPrompt: `Round ${round}: Remediate confirmed SonarQube findings ${tpIssues.map((i) => i.rule + ' in ' + i.component).join(', ')}. ${directive ?? ''}${findingDirective}`,
+          demoScript: buildDemoSonarPatchScript(targetRel, round),
+        });
+        harness.recordWorkerInterceptions(workerResult.hookInterceptions ?? []);
+        lastSessionId = workerResult.sessionId;
+        lastWorkerStderr = workerResult.stderr;
+        lastWorkerExitCode = workerResult.exitCode;
+
+        harness.addToContextWindow(`Tirion round ${round}: status=${workerResult.status}, strippedEnv=${workerResult.strippedEnvKeys.length}`);
+        harness.recordStep({
+          iteration: round,
+          phase: 'execute',
+          actor: 'builder',
+          tool: 'edit_file',
+          summary: `Tirion builder pass ${round} (${workerResult.sessionId}) finished with status=${workerResult.status}.`,
+          detail: `Stripped ${workerResult.strippedEnvKeys.length} host env var(s) in LocalSandbox.`,
+        });
+
+        if (ctx.mode === 'demo' && round === 1) {
+          // Exercise explaining pre-execution guardrail hook through AgentHarness
+          harness.runCommand('git push --force origin main', {
+            iteration: 1,
+            actor: 'builder',
+            recoveryAction: `Switched target branch to ${branch} and opened a draft PR instead.`,
+          });
+        }
+
+        const remainingIssues = scanLocalSonarIssues(scanRoot);
+        lastRemainingCount = remainingIssues.length;
+        const knownRuleSet = new Set(['typescript:S1523', 'typescript:S4790', 'typescript:S1440']);
+        const remainingKnown = remainingIssues.filter((i) => knownRuleSet.has(i.rule));
+        const newWarnings = remainingIssues.filter(
+          (i) => !beforeIssueKeys.has(`${i.rule}:${i.component}:${i.line}`),
+        ).length;
+        const regCheck = buildRegressionCheck({
+          round,
+          beforeCount: tpIssues.length,
+          afterCount: remainingKnown.length,
+          newWarnings,
+          source: 'local-analyzer',
+        });
+        regressionChecks.push(regCheck);
+        const gate = await ctx.sonarClient.fetchQualityGate(scanRoot, 86);
+
+        harness.recordStep({
+          iteration: round,
+          phase: 'verify',
+          actor: 'verifier',
+          tool: 'run_command',
+          summary: `Round ${round} post-patch Sonar scan (local-analyzer): ${tpIssues.length} TP -> ${remainingKnown.length} remaining, ${newWarnings} new warning(s); gate=${gate.status} (${gate.source}).`,
+        });
+
+        const afterContent = harness.readFile(targetRel, { iteration: round, actor: 'reviewer' }).content ?? '';
+        const diffPreview = ctx.mode === 'live' ? getReviewDiff(worktreePath) : createdWorktree
+          ? getWorktreeDiff(worktreePath) || buildInlineDiff('demo-target/src/auth.ts', beforeContent, afterContent)
+          : buildInlineDiff('demo-target/src/auth.ts', beforeContent, afterContent);
+
+        const workerOk = workerResult.status === 'succeeded' && workerResult.exitCode === 0;
+        return {
+          diffPreview,
+          inspectedFilePath: sandboxTarget,
+          inspectedFileContent: afterContent,
+          testsPassed: workerOk && regCheck.passed && (ctx.mode === 'live'
+            ? gate.status === 'OK' && runLiveVitestStressCheck(worktreePath, 1).passedRuns === 1
+            : remainingIssues.length < issues.length),
+          qualityGate: gate.status,
+          workerOk,
+          sessionId: workerResult.sessionId,
+        };
+      },
     });
 
-    const afterContent = fs.existsSync(sandboxTarget) ? fs.readFileSync(sandboxTarget, 'utf8') : '';
-    const diffPreview = createdWorktree
-      ? getWorktreeDiff(worktreePath) || buildInlineDiff('demo-target/src/auth.ts', beforeContent, afterContent)
-      : buildInlineDiff('demo-target/src/auth.ts', beforeContent, afterContent);
+    const loopTrace = harness.getLoopTrace();
+    const interceptions = harness.getInterceptions();
+    const lastOutcome = reviewLoop.lastOutcome;
 
-    const workerOk = workerResult.status === 'succeeded' && workerResult.exitCode === 0;
     const browserVerify =
-      workerOk && remainingIssues.length < issues.length && gate.status === 'OK'
+      reviewLoop.admitted
         ? await verifyLaneUiChanges({
             worktreePath,
             repoRoot: ctx.repoRoot,
             lane: 'sonar-remediation',
             taskId,
-            diffPreview,
+            diffPreview: lastOutcome.diffPreview,
             logger: ctx.logger,
             loopTrace,
             killSwitchPath: ctx.killSwitchPath,
@@ -264,31 +436,33 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
           })
         : undefined;
     const browserOk = browserVerify === undefined || browserVerify.passed;
-    const passed = workerOk && remainingIssues.length < issues.length && gate.status === 'OK' && browserOk;
+    const passed = reviewLoop.admitted && browserOk;
+
     const pr = passed
       ? openDraftPr({
           worktreePath,
           branch,
           title: `[Night Shift] Remediate ${issues.length} SonarQube security & code smell findings`,
-          body: `Automated overnight remediation via Omega + Tirion.\n\n- Issues resolved: ${issues.length - remainingIssues.length}\n- Quality Gate: ${gate.status}${browserVerify?.ran ? `\n- browser_verify: PASS (${browserVerify.targetUrl ?? 'loopback'})` : ''}`,
+          body: `Automated overnight remediation via Omega + Tirion.\n\n- Issues resolved: ${issues.length - lastRemainingCount}\n- Independent review rounds: ${reviewLoop.rounds.length} (APPROVED)\n- Quality Gate: ${lastOutcome.qualityGate}${browserVerify?.ran ? `\n- browser_verify: PASS (${browserVerify.targetUrl ?? 'loopback'})` : ''}`,
+          reviewedDiff: ctx.mode === 'live' ? lastOutcome.diffPreview : undefined,
           dryRun: ctx.mode === 'demo',
           killSwitchPath: ctx.killSwitchPath,
         })
       : undefined;
 
-    loopTrace.push({
-      iteration: 1,
+    harness.recordStep({
+      iteration: reviewLoop.iterations,
       phase: 'admit',
-      timestamp: nowIso(),
+      actor: 'verifier',
       summary: pr
-        ? `Draft PR ready (${pr.prUrl}); human review required before merge.`
-        : `Admission gate refused PR (workerOk=${String(workerOk)}, remaining=${remainingIssues.length}, gate=${gate.status}, browserOk=${String(browserOk)}).`,
+        ? `Draft PR ready (${pr.prUrl}) after ${reviewLoop.rounds.length} independent review round(s); human merge required.`
+        : `Admission gate refused PR (${reviewLoop.rejectionSummary ?? `remaining=${lastRemainingCount}, gate=${lastOutcome.qualityGate}`}).`,
     });
 
-    ctx.logger.info('lane_complete', `Lane 1 resolved ${issues.length - remainingIssues.length} Sonar issue(s)`, {
+    ctx.logger.info('lane_complete', `Lane 1 resolved ${issues.length - lastRemainingCount} Sonar issue(s) across ${reviewLoop.rounds.length} review round(s)`, {
       lane: 'sonar-remediation',
       taskId,
-      data: { remaining: remainingIssues.length, gate: gate.status, passed },
+      data: { remaining: lastRemainingCount, gate: lastOutcome.qualityGate, reviewRounds: reviewLoop.rounds.length, passed },
     });
 
     return [
@@ -301,29 +475,33 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
         worktreePath,
         prUrl: pr?.prUrl,
         prDraft: passed,
-        iterations: 1,
+        iterations: reviewLoop.iterations,
         durationMs: Date.now() - startMs,
         estimatedCostUsd: 0.14,
         summary: passed
-          ? `Replaced weak MD5 hashing with SHA-256, removed eval() injection hotspot, and enforced strict equality (${issues.length} -> ${remainingIssues.length} issues).`
-          : `Remediation did not clear admission gate (worker=${workerResult.status}, remaining=${remainingIssues.length}, gate=${gate.status}).`,
+          ? `Replaced weak MD5 hashing with SHA-256, removed eval() injection hotspot, and enforced strict equality (${issues.length} -> ${lastRemainingCount} issues) across ${reviewLoop.rounds.length} Builder↔Reviewer rounds.`
+          : `Remediation did not clear independent review & admission gate (${reviewLoop.rejectionSummary ?? `remaining=${lastRemainingCount}, gate=${lastOutcome.qualityGate}`}).`,
         failureReason: passed
           ? undefined
           : !browserOk
             ? browserVerify?.detail
-            : workerResult.stderr || `Worker exitCode=${workerResult.exitCode}, gate=${gate.status}.`,
+            : reviewLoop.rejectionSummary ?? (lastWorkerStderr || `Worker exitCode=${lastWorkerExitCode}, gate=${lastOutcome.qualityGate}.`),
         humanActionRequired: passed
           ? undefined
           : !browserOk
             ? 'Fix UI errors reported by headless browser_verify before opening a PR.'
-            : 'Inspect remaining Sonar findings and Tirion worker output before opening a PR.',
-        diffPreview,
-        testsPassed: workerOk,
-        qualityGate: gate.status,
+            : 'Inspect independent reviewer findings and Sonar output before opening a PR.',
+        diffPreview: lastOutcome.diffPreview,
+        testsPassed: lastOutcome.testsPassed,
+        qualityGate: lastOutcome.qualityGate,
         ...(browserVerify ? { browserVerify } : {}),
-        loopTrace,
-        subagentSessionId: workerResult.sessionId,
+        loopTrace: harness.getLoopTrace(),
+        reviewRounds: reviewLoop.rounds,
+        harnessSummary: harness.getSummary(),
+        subagentSessionId: lastSessionId,
         hookInterceptions: interceptions,
+        triage: triageReceipts,
+        regressionChecks,
       },
     ];
   } finally {
@@ -332,6 +510,9 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
         repoRoot: ctx.repoRoot,
         worktreeRoot: ctx.worktreeRoot,
       });
+    }
+    if (tempSandboxDir) {
+      fs.rmSync(tempSandboxDir, { recursive: true, force: true });
     }
   }
 }

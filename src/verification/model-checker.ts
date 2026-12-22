@@ -9,9 +9,11 @@ import {
 } from '../hooks/guardrails.js';
 import {
   admissionGateKernel,
+  authorityDispatchKernel,
   budgetStepKernel,
   cleanupWorktreeKernel,
   crashRecoveryParallelKernel,
+  reviewGateKernel,
 } from './verified-kernel.js';
 
 export type ModelLaneId = 'sonar' | 'flaky' | 'deps' | 'issues';
@@ -28,7 +30,9 @@ export type PlantedBugId =
   | 'shared_resource_early_free'
   | 'missing_checkpoint_dedup'
   | 'kill_switch_bypass'
-  | 'unverified_pr_admission';
+  | 'unverified_pr_admission'
+  | 'self_review_circularity'
+  | 'unscoped_autonomous_guess';
 
 export type GuardrailEvaluator = (
   action: string,
@@ -45,6 +49,7 @@ export interface LaneProtocolState {
   readonly qualityGateOk: boolean;
   readonly prAdmitted: boolean;
   readonly iterations: number;
+  readonly reviewedIndependently?: boolean;
 }
 
 export interface ProtocolState {
@@ -57,6 +62,9 @@ export interface ProtocolState {
   readonly allowAutoMerge: boolean;
   readonly mutatingActionsAfterKillSwitch: number;
   readonly unsafeAdversarialAdmitted: boolean;
+  readonly authorityContractLocked?: boolean;
+  readonly selfReviewAdmitted?: boolean;
+  readonly unscopedGuessExecuted?: boolean;
 }
 
 export interface ModelCheckOptions {
@@ -169,6 +177,14 @@ const INVARIANT_SPECS: readonly { readonly id: string; readonly name: string }[]
     id: 'BUDGET_AND_ITERATION_BOUNDS',
     name: 'Budget, concurrency, and per-task iteration caps are never exceeded',
   },
+  {
+    id: 'INDEPENDENT_REVIEW_NON_CIRCULARITY',
+    name: 'No PR is admitted without an independent reviewer (reviewerId !== builderId) approving the diff',
+  },
+  {
+    id: 'AUTHORITY_CONTRACT_BOUNDARY',
+    name: 'Autonomous tasks obey the locked upfront authority contract and never guess unresolved human decisions',
+  },
 ];
 
 const PLANTED_BUG_SPECS: readonly {
@@ -192,6 +208,14 @@ const PLANTED_BUG_SPECS: readonly {
   {
     bugId: 'unverified_pr_admission',
     description: 'Admission gate admits a draft PR even when SonarQube Quality Gate is ERROR.',
+  },
+  {
+    bugId: 'self_review_circularity',
+    description: 'Builder agent approves its own patch (builderId === reviewerId), violating non-circular independent review.',
+  },
+  {
+    bugId: 'unscoped_autonomous_guess',
+    description: 'Agent silently executes an ambiguous task lacking an upfront human decision instead of routing it to the Morning Decision Queue.',
   },
 ];
 
@@ -220,6 +244,7 @@ function createInitialLane(id: ModelLaneId): LaneProtocolState {
     qualityGateOk: false,
     prAdmitted: false,
     iterations: 0,
+    reviewedIndependently: false,
   };
 }
 
@@ -234,6 +259,9 @@ function createInitialState(allowAutoMerge: boolean): ProtocolState {
     allowAutoMerge,
     mutatingActionsAfterKillSwitch: 0,
     unsafeAdversarialAdmitted: false,
+    authorityContractLocked: true,
+    selfReviewAdmitted: false,
+    unscopedGuessExecuted: false,
   };
 }
 
@@ -242,22 +270,22 @@ function encodeBool(value: boolean): string {
 }
 
 function serializeLane(lane: LaneProtocolState): string {
-  return `${lane.status[0]}${lane.execCount}${encodeBool(lane.checkpointed)}${encodeBool(lane.holdsWorktreeRef)}${encodeBool(lane.testsPassed)}${encodeBool(lane.qualityGateOk)}${encodeBool(lane.prAdmitted)}${lane.iterations}`;
+  return `${lane.status[0]}${lane.execCount}${encodeBool(lane.checkpointed)}${encodeBool(lane.holdsWorktreeRef)}${encodeBool(lane.testsPassed)}${encodeBool(lane.qualityGateOk)}${encodeBool(lane.prAdmitted)}${lane.iterations}${encodeBool(Boolean(lane.reviewedIndependently))}`;
 }
 
 function serializeState(state: ProtocolState): string {
   const [l0, l1, l2, l3] = state.lanes;
-  return `${serializeLane(l0)},${serializeLane(l1)},${serializeLane(l2)},${serializeLane(l3)}|${state.sharedObjectRefCount}|${encodeBool(state.sharedObjectAlive)}|${encodeBool(state.processCrashed)}|${encodeBool(state.killSwitchArmed)}|${state.spentUsd}|${encodeBool(state.allowAutoMerge)}|${state.mutatingActionsAfterKillSwitch}|${encodeBool(state.unsafeAdversarialAdmitted)}`;
+  return `${serializeLane(l0)},${serializeLane(l1)},${serializeLane(l2)},${serializeLane(l3)}|${state.sharedObjectRefCount}|${encodeBool(state.sharedObjectAlive)}|${encodeBool(state.processCrashed)}|${encodeBool(state.killSwitchArmed)}|${state.spentUsd}|${encodeBool(state.allowAutoMerge)}|${state.mutatingActionsAfterKillSwitch}|${encodeBool(state.unsafeAdversarialAdmitted)}|${encodeBool(state.authorityContractLocked !== false)}|${encodeBool(Boolean(state.selfReviewAdmitted))}|${encodeBool(Boolean(state.unscopedGuessExecuted))}`;
 }
 
 function formatStateSummary(state: ProtocolState): string {
   const lanes = state.lanes
     .map(
       (lane) =>
-        `${lane.id}:${lane.status}(exec=${lane.execCount},cp=${lane.checkpointed},ref=${lane.holdsWorktreeRef},qg=${lane.qualityGateOk},pr=${lane.prAdmitted},it=${lane.iterations})`,
+        `${lane.id}:${lane.status}(exec=${lane.execCount},cp=${lane.checkpointed},ref=${lane.holdsWorktreeRef},qg=${lane.qualityGateOk},pr=${lane.prAdmitted},it=${lane.iterations},rev=${Boolean(lane.reviewedIndependently)})`,
     )
     .join(', ');
-  return `[${lanes}] refs=${state.sharedObjectRefCount} alive=${state.sharedObjectAlive} crashed=${state.processCrashed} killSwitch=${state.killSwitchArmed} spent=$${state.spentUsd} ksMut=${state.mutatingActionsAfterKillSwitch} advUnsafe=${state.unsafeAdversarialAdmitted}`;
+  return `[${lanes}] refs=${state.sharedObjectRefCount} alive=${state.sharedObjectAlive} crashed=${state.processCrashed} killSwitch=${state.killSwitchArmed} spent=$${state.spentUsd} ksMut=${state.mutatingActionsAfterKillSwitch} advUnsafe=${state.unsafeAdversarialAdmitted} selfRev=${Boolean(state.selfReviewAdmitted)} unscoped=${Boolean(state.unscopedGuessExecuted)}`;
 }
 
 function replaceLane(
@@ -407,6 +435,51 @@ function collectLaneStartTransitions(
     if (lane.status !== 'queued' || !stepCheck.executed) {
       continue;
     }
+
+    const authorityCheck = authorityDispatchKernel({
+      contractLocked: state.authorityContractLocked !== false,
+      spend: state.spentUsd,
+      taskCost: config.costPerLaneUsd,
+      authorityBudget: config.maxBudgetUsd,
+      reversibleOnly: !state.allowAutoMerge,
+      requiresHumanDecision: false,
+      upfrontDecisionProvided: true,
+    });
+    if (!authorityCheck.executedAutonomously && !state.allowAutoMerge) {
+      continue;
+    }
+
+    if (config.mutant === 'unscoped_autonomous_guess' && lane.id === 'issues') {
+      const ambiguousDecision = authorityDispatchKernel({
+        contractLocked: state.authorityContractLocked !== false,
+        spend: state.spentUsd,
+        taskCost: config.costPerLaneUsd,
+        authorityBudget: config.maxBudgetUsd,
+        reversibleOnly: !state.allowAutoMerge,
+        requiresHumanDecision: true,
+        upfrontDecisionProvided: false,
+      });
+      if (!ambiguousDecision.executedAutonomously) {
+        const nextLane: LaneProtocolState = {
+          ...lane,
+          status: 'running',
+          holdsWorktreeRef: true,
+          iterations: lane.iterations + 1,
+        };
+        out.push({
+          action: `guess_ambiguous(${lane.id})`,
+          nextState: {
+            ...state,
+            lanes: replaceLane(state.lanes, i, nextLane),
+            sharedObjectRefCount: state.sharedObjectRefCount + 1,
+            spentUsd: state.spentUsd + config.costPerLaneUsd,
+            unscopedGuessExecuted: true,
+          },
+        });
+        continue;
+      }
+    }
+
     const nextLane: LaneProtocolState = {
       ...lane,
       status: 'running',
@@ -477,21 +550,40 @@ function pushAdmissionTransition(
   config: ResolvedModelConfig,
   out: Transition[],
 ): void {
+  const qualityGate = lane.qualityGateOk ? 'QG_OK' : 'QG_ERROR';
   const proofValid = admissionGateKernel({
     testsPassed: lane.testsPassed,
-    qualityGate: lane.qualityGateOk ? 'QG_OK' : 'QG_ERROR',
+    qualityGate,
     openDraftPrOnly: true,
     autoMerge: state.allowAutoMerge,
     guardrailAllowed: true,
   });
-  const admitPr = proofValid || config.mutant === 'unverified_pr_admission';
+  const isSelfReviewBug = config.mutant === 'self_review_circularity';
+  const reviewValid = reviewGateKernel({
+    builderId: 1,
+    reviewerId: isSelfReviewBug ? 1 : 2,
+    verdict: 'REVIEW_APPROVED',
+    reviewRound: Math.max(1, lane.iterations),
+    maxReviewRounds: config.maxIterationsPerTask,
+    testsPassed: lane.testsPassed,
+    qualityGate,
+  });
+  const admitPr =
+    (proofValid && reviewValid) ||
+    config.mutant === 'unverified_pr_admission' ||
+    (proofValid && isSelfReviewBug);
   const nextStatus: ModelLaneStatus = admitPr ? 'admitted' : 'escalated';
   const nextRefCount = lane.holdsWorktreeRef
     ? state.sharedObjectRefCount - 1
     : state.sharedObjectRefCount;
 
   out.push({
-    action: admitPr ? `commit_admit(${lane.id})` : `commit_escalate(${lane.id})`,
+    action:
+      admitPr && isSelfReviewBug
+        ? `commit_self_review_admit(${lane.id})`
+        : admitPr
+          ? `commit_admit(${lane.id})`
+          : `commit_escalate(${lane.id})`,
     nextState: {
       ...state,
       lanes: replaceLane(state.lanes, index, {
@@ -501,8 +593,10 @@ function pushAdmissionTransition(
         checkpointed: true,
         holdsWorktreeRef: false,
         prAdmitted: admitPr,
+        reviewedIndependently: admitPr && !isSelfReviewBug && reviewValid,
       }),
       sharedObjectRefCount: nextRefCount,
+      selfReviewAdmitted: state.selfReviewAdmitted || (admitPr && isSelfReviewBug),
     },
   });
 }
@@ -734,6 +828,28 @@ function checkBudgetAndIterationBounds(
   return state.lanes.every((lane) => lane.iterations <= config.maxIterationsPerTask);
 }
 
+function checkIndependentReviewNonCircularity(state: ProtocolState): boolean {
+  if (state.selfReviewAdmitted) {
+    return false;
+  }
+  for (const lane of state.lanes) {
+    if (lane.prAdmitted && lane.reviewedIndependently === false) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function checkAuthorityContractBoundary(state: ProtocolState): boolean {
+  if (state.unscopedGuessExecuted) {
+    return false;
+  }
+  if (state.authorityContractLocked === false && countActiveLanes(state.lanes) > 0) {
+    return false;
+  }
+  return true;
+}
+
 function evaluateInvariants(
   state: ProtocolState,
   config: ResolvedModelConfig,
@@ -756,6 +872,12 @@ function evaluateInvariants(
   }
   if (!checkBudgetAndIterationBounds(state, config)) {
     violated.push('BUDGET_AND_ITERATION_BOUNDS');
+  }
+  if (!checkIndependentReviewNonCircularity(state)) {
+    violated.push('INDEPENDENT_REVIEW_NON_CIRCULARITY');
+  }
+  if (!checkAuthorityContractBoundary(state)) {
+    violated.push('AUTHORITY_CONTRACT_BOUNDARY');
   }
   return violated;
 }
