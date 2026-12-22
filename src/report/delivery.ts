@@ -314,12 +314,20 @@ function splitTasks(state: ShiftState): {
   };
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function resolveReportLink(explicitUrl: string | undefined, dashboardBaseUrl: string | undefined): string | undefined {
   if (explicitUrl?.trim()) {
     return explicitUrl.trim();
   }
   if (dashboardBaseUrl?.trim()) {
-    return `${dashboardBaseUrl.trim().replace(/\/+$/, '')}/report`;
+    return `${trimTrailingSlashes(dashboardBaseUrl.trim())}/report`;
   }
   return undefined;
 }

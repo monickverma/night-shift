@@ -32,7 +32,7 @@ interface SmtpResponse {
   readonly raw: string;
 }
 
-const EMAIL_ADDRESS_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const DISALLOWED_EMAIL_CHARS_RE = /[\s<>]/;
 const SMTP_RESPONSE_CONT_RE = /^\d{3}-/;
 const SMTP_RESPONSE_END_RE = /^(\d{3})[\s$]/;
 const NON_ASCII_RE = /[^\x20-\x7E]/;
@@ -44,6 +44,19 @@ export function sanitizeHeaderValue(value: string, fieldName: string): string {
   return value.trim();
 }
 
+function isValidEmailAddress(candidate: string): boolean {
+  if (!candidate || DISALLOWED_EMAIL_CHARS_RE.test(candidate)) {
+    return false;
+  }
+  const atIdx = candidate.indexOf('@');
+  if (atIdx <= 0 || candidate.indexOf('@', atIdx + 1) !== -1) {
+    return false;
+  }
+  const domain = candidate.slice(atIdx + 1);
+  const dotIdx = domain.lastIndexOf('.');
+  return dotIdx > 0 && dotIdx < domain.length - 1;
+}
+
 export function extractEmailAddress(raw: string): string {
   const sanitized = sanitizeHeaderValue(raw, 'email address');
   const openIdx = sanitized.indexOf('<');
@@ -53,7 +66,7 @@ export function extractEmailAddress(raw: string): string {
       ? sanitized.slice(openIdx + 1, closeIdx).trim()
       : sanitized;
 
-  if (!EMAIL_ADDRESS_RE.test(candidate)) {
+  if (!isValidEmailAddress(candidate)) {
     throw new Error(`Invalid email address format: "${sanitized}".`);
   }
   return candidate;
