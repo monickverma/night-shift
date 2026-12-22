@@ -2,8 +2,15 @@ import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadConfig, type DeliveryConfig } from '../config.js';
 import { isKillSwitchActive, setKillSwitch } from '../hooks/guardrails.js';
-import type { FormalVerificationSummary, ShiftState } from '../types.js';
+import {
+  ALL_DELIVERY_CHANNELS,
+  deliverMorningBriefing,
+  getDeliveryChannelStatus,
+  loadLatestDeliveryReceipts,
+} from '../report/delivery.js';
+import type { DeliveryChannel, FormalVerificationSummary, ShiftState } from '../types.js';
 import {
   computeFormalVerificationSummary,
   getLatestStatePath,
@@ -17,6 +24,8 @@ export interface DashboardServerOptions {
   readonly checkpointDir?: string;
   readonly reportsDir?: string;
   readonly killSwitchPath?: string;
+  readonly budgetUsd?: number;
+  readonly deliveryConfig?: DeliveryConfig;
 }
 
 export interface DashboardHandle {
@@ -47,15 +56,20 @@ function loadCurrentState(
   checkpointDir: string,
   getFallbackVerification: () => FormalVerificationSummary,
   killSwitchPath?: string,
+  budgetUsd = 15,
 ): ShiftState {
   const latestPath = getLatestStatePath(checkpointDir);
   if (fs.existsSync(latestPath)) {
-    const parsed = JSON.parse(fs.readFileSync(latestPath, 'utf8')) as ShiftState;
-    return {
-      ...parsed,
-      formalVerification: parsed.formalVerification ?? getFallbackVerification(),
-      killSwitchActive: isKillSwitchActive(killSwitchPath),
-    };
+    try {
+      const parsed = JSON.parse(fs.readFileSync(latestPath, 'utf8')) as ShiftState;
+      return {
+        ...parsed,
+        formalVerification: parsed.formalVerification ?? getFallbackVerification(),
+        killSwitchActive: isKillSwitchActive(killSwitchPath),
+      };
+    } catch {
+      // Corrupt or partial latest-state.json — fall back to persisted shift bundle or idle state
+    }
   }
   const bundle = loadPersistedShift(checkpointDir);
   if (bundle) {
@@ -80,7 +94,7 @@ function loadCurrentState(
     sonarBefore: { bugs: 0, vulnerabilities: 0, securityHotspots: 0, codeSmells: 0, coveragePercent: 0, qualityGate: 'OK' },
     sonarAfter: { bugs: 0, vulnerabilities: 0, securityHotspots: 0, codeSmells: 0, coveragePercent: 0, qualityGate: 'OK' },
     totalCostUsd: 0,
-    budgetUsd: 15,
+    budgetUsd,
     estimatedDevHoursSaved: 0,
     killSwitchActive: isKillSwitchActive(killSwitchPath),
     formalVerification: getFallbackVerification(),
@@ -90,6 +104,79 @@ function loadCurrentState(
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
   res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(body));
+}
+
+const MAX_BODY_BYTES = 16_384;
+const VALID_DELIVERY_CHANNELS = new Set<string>(ALL_DELIVERY_CHANNELS);
+
+function resolveDeliveryConfig(repoRoot: string, explicit?: DeliveryConfig): DeliveryConfig | undefined {
+  if (explicit) {
+    return explicit;
+  }
+  const configPath = path.join(repoRoot, 'nightshift.config.json');
+  if (!fs.existsSync(configPath)) {
+    return undefined;
+  }
+  try {
+    return loadConfig(configPath).reporting?.delivery;
+  } catch {
+    return undefined;
+  }
+}
+
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    req.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(new Error('INVALID_JSON'));
+          return;
+        }
+        resolve(parsed as Record<string, unknown>);
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function parseDeliverRequestBody(body: Record<string, unknown>): {
+  readonly channels?: DeliveryChannel[];
+  readonly dryRun: boolean;
+} {
+  let channels: DeliveryChannel[] | undefined;
+  if (body.channels !== undefined) {
+    if (!Array.isArray(body.channels)) {
+      throw new Error('INVALID_CHANNELS');
+    }
+    const parsed: DeliveryChannel[] = [];
+    for (const entry of body.channels) {
+      if (typeof entry !== 'string' || !VALID_DELIVERY_CHANNELS.has(entry)) {
+        throw new Error('INVALID_CHANNELS');
+      }
+      parsed.push(entry as DeliveryChannel);
+    }
+    channels = parsed;
+  }
+  const dryRun = body.dryRun === true;
+  return { channels, dryRun };
 }
 
 function serveSafeStaticFile(reqUrl: string, publicDir: string, res: ServerResponse): void {
@@ -123,9 +210,11 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
   const repoRoot = path.resolve(options.repoRoot ?? process.cwd());
   const checkpointDir = path.resolve(options.checkpointDir ?? path.join(repoRoot, '.omega', 'checkpoints'));
   const reportsDir = path.resolve(options.reportsDir ?? path.join(repoRoot, 'reports'));
+  const deliveryConfig = resolveDeliveryConfig(repoRoot, options.deliveryConfig);
   const publicDir = resolvePublicDir();
   const sseClients = new Set<ServerResponse>();
   let cachedVerification: FormalVerificationSummary | undefined;
+  let serverUrl = `http://${host}:${port}`;
 
   const getFallbackVerification = (): FormalVerificationSummary => {
     cachedVerification ??= computeFormalVerificationSummary(repoRoot);
@@ -135,7 +224,11 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
   const broadcast = (state: ShiftState): void => {
     const payload = `event: state\ndata: ${JSON.stringify(state)}\n\n`;
     for (const client of sseClients) {
-      client.write(payload);
+      try {
+        client.write(payload);
+      } catch {
+        sseClients.delete(client);
+      }
     }
   };
 
@@ -144,7 +237,16 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
     const method = req.method ?? 'GET';
 
     if (method === 'GET' && urlPath === '/api/state') {
-      sendJson(res, 200, loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath));
+      sendJson(
+        res,
+        200,
+        loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath, options.budgetUsd),
+      );
+      return;
+    }
+
+    if (method === 'GET' && urlPath === '/api/proofs') {
+      sendJson(res, 200, computeFormalVerificationSummary(repoRoot));
       return;
     }
 
@@ -156,7 +258,7 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
       });
       sseClients.add(res);
       res.write(
-        `event: state\ndata: ${JSON.stringify(loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath))}\n\n`,
+        `event: state\ndata: ${JSON.stringify(loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath, options.budgetUsd))}\n\n`,
       );
       req.on('close', () => {
         sseClients.delete(res);
@@ -167,9 +269,61 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
     if (method === 'POST' && urlPath === '/api/kill-switch') {
       const nextActive = !isKillSwitchActive(options.killSwitchPath);
       setKillSwitch(nextActive, 'Toggled via Columbia Fleet Dashboard', options.killSwitchPath);
-      const nextState = loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath);
+      const nextState = loadCurrentState(
+        checkpointDir,
+        getFallbackVerification,
+        options.killSwitchPath,
+        options.budgetUsd,
+      );
       broadcast(nextState);
       sendJson(res, 200, { killSwitchActive: nextActive, state: nextState });
+      return;
+    }
+
+    if (method === 'GET' && urlPath === '/api/delivery') {
+      sendJson(res, 200, {
+        channels: getDeliveryChannelStatus(deliveryConfig),
+        latestReceipt: loadLatestDeliveryReceipts(reportsDir) ?? null,
+      });
+      return;
+    }
+
+    if (method === 'POST' && urlPath === '/api/deliver') {
+      void (async () => {
+        try {
+          const body = await readJsonBody(req);
+          const { channels, dryRun } = parseDeliverRequestBody(body);
+          const state = loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath);
+          const receipt = await deliverMorningBriefing(state, {
+            config: deliveryConfig,
+            channels,
+            dryRun,
+            outputDir: reportsDir,
+            reportUrl: `${serverUrl}/report`,
+          });
+          sendJson(res, 200, {
+            receipt,
+            channels: getDeliveryChannelStatus(deliveryConfig),
+          });
+        } catch (err) {
+          const code = err instanceof Error ? err.message : String(err);
+          if (code === 'PAYLOAD_TOO_LARGE') {
+            sendJson(res, 413, { error: 'Request body exceeds 16 KB limit.' });
+            return;
+          }
+          if (code === 'INVALID_JSON') {
+            sendJson(res, 400, { error: 'Request body must be a valid JSON object.' });
+            return;
+          }
+          if (code === 'INVALID_CHANNELS') {
+            sendJson(res, 400, {
+              error: `Invalid channels list. Supported: ${ALL_DELIVERY_CHANNELS.join(', ')}.`,
+            });
+            return;
+          }
+          sendJson(res, 500, { error: code });
+        }
+      })();
       return;
     }
 
@@ -198,10 +352,13 @@ export async function startDashboardServer(options: DashboardServerOptions = {})
   const address = server.address();
   const actualPort = typeof address === 'object' && address ? address.port : port;
   const url = `http://${host}:${actualPort}`;
+  serverUrl = url;
 
   const pollTimer = setInterval(() => {
     if (sseClients.size > 0) {
-      broadcast(loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath));
+      broadcast(
+        loadCurrentState(checkpointDir, getFallbackVerification, options.killSwitchPath, options.budgetUsd),
+      );
     }
   }, 2500);
   pollTimer.unref();

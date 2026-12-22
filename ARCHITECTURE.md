@@ -150,6 +150,7 @@ Designed specifically to win the **Best Morning Report** prize:
   1. Self-contained interactive HTML (`reports/morning-briefing.html`)
   2. Clean GitHub-flavored Markdown (`reports/morning-briefing.md`)
   3. Structured JSON (`reports/morning-briefing.json`)
+  4. Delivered via **Slack Block Kit**, **Discord Embeds**, and **Email** (Resend HTTP API or zero-dependency native SMTP/STARTTLS) with masked receipts in `reports/delivery-receipts.json` (`src/report/delivery.ts`, `src/report/smtp-client.ts`).
 
 ---
 

@@ -71,9 +71,41 @@ export interface DashboardConfig {
   readonly host: string;
 }
 
+export interface SlackDeliveryConfig {
+  readonly enabled: boolean;
+  readonly username?: string;
+}
+
+export interface DiscordDeliveryConfig {
+  readonly enabled: boolean;
+  readonly username?: string;
+}
+
+export type EmailProviderMode = 'auto' | 'smtp' | 'resend';
+
+export interface EmailDeliveryConfig {
+  readonly enabled: boolean;
+  readonly provider?: EmailProviderMode;
+  readonly from?: string;
+  readonly subjectPrefix?: string;
+  readonly smtpPort?: number;
+  readonly smtpSecure?: boolean;
+}
+
+export interface DeliveryConfig {
+  readonly enabled: boolean;
+  readonly autoSendOnShiftComplete?: boolean;
+  readonly dashboardBaseUrl?: string;
+  readonly timeoutMs?: number;
+  readonly slack?: SlackDeliveryConfig;
+  readonly discord?: DiscordDeliveryConfig;
+  readonly email?: EmailDeliveryConfig;
+}
+
 export interface ReportingConfig {
   readonly logFile: string;
   readonly outputDir: string;
+  readonly delivery?: DeliveryConfig;
 }
 
 export interface NightShiftConfig {
@@ -117,6 +149,36 @@ function validateAuthority(authority: Partial<AuthorityConfig>): void {
   }
 }
 
+const VALID_EMAIL_PROVIDERS = new Set<string>(['auto', 'smtp', 'resend']);
+
+function validateDelivery(delivery?: DeliveryConfig): void {
+  if (!delivery) {
+    return;
+  }
+  if (
+    delivery.timeoutMs !== undefined &&
+    (typeof delivery.timeoutMs !== 'number' || !Number.isFinite(delivery.timeoutMs) || delivery.timeoutMs <= 0)
+  ) {
+    throw new Error('Invalid reporting.delivery.timeoutMs: must be a positive finite number.');
+  }
+  const email = delivery.email;
+  if (!email) {
+    return;
+  }
+  if (
+    email.smtpPort !== undefined &&
+    (typeof email.smtpPort !== 'number' ||
+      !Number.isInteger(email.smtpPort) ||
+      email.smtpPort < 1 ||
+      email.smtpPort > 65535)
+  ) {
+    throw new Error('Invalid reporting.delivery.email.smtpPort: must be an integer between 1 and 65535.');
+  }
+  if (email.provider !== undefined && !VALID_EMAIL_PROVIDERS.has(email.provider)) {
+    throw new Error('Invalid reporting.delivery.email.provider: must be "auto", "smtp", or "resend".');
+  }
+}
+
 export function validateConfig(raw: unknown): NightShiftConfig {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid nightshift.config.json: expected an object.');
@@ -126,6 +188,7 @@ export function validateConfig(raw: unknown): NightShiftConfig {
     throw new Error('Invalid nightshift.config.json: missing projectName, authority, or lanes.');
   }
   validateAuthority(candidate.authority);
+  validateDelivery(candidate.reporting?.delivery);
   return candidate as NightShiftConfig;
 }
 

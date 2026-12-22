@@ -221,6 +221,38 @@ async function processSingleIssue(
       };
     }
 
+    if (ctx.mode === 'live') {
+      const gate = await ctx.sonarClient.fetchQualityGate(worktreePath, 85);
+      if (gate.status !== 'OK') {
+        loopTrace.push({
+          iteration: 1,
+          phase: 'verify',
+          timestamp: nowIso(),
+          summary: `Refused to admit draft PR for #${issue.number}: SonarQube Quality Gate returned ${gate.status}.`,
+        });
+        return {
+          taskId,
+          lane: 'issue-to-pr',
+          title: `#${issue.number}: ${issue.title}`,
+          status: 'needs_human',
+          branch,
+          worktreePath,
+          prDraft: false,
+          iterations: 1,
+          durationMs: Date.now() - startMs,
+          estimatedCostUsd: 0.12,
+          summary: `Refused to open draft PR for #${issue.number}: SonarQube Quality Gate returned ${gate.status}.`,
+          failureReason: `SonarQube Quality Gate returned ${gate.status}.`,
+          humanActionRequired: `Resolve SonarQube Quality Gate findings for #${issue.number} before opening a PR.`,
+          testsPassed: true,
+          qualityGate: gate.status,
+          loopTrace,
+          subagentSessionId: workerResult.sessionId,
+          hookInterceptions: [],
+        };
+      }
+    }
+
     loopTrace.push({
       iteration: 1,
       phase: 'verify',
@@ -268,7 +300,8 @@ async function processSingleIssue(
 }
 
 export async function runIssueToPrLane(ctx: LaneRunContext): Promise<LaneTaskResult[]> {
-  const issues = loadIssues(ctx.targetDir, ctx.mode, ctx.repoRoot, ctx.logger);
+  const maxTasks = ctx.maxTasksPerShift?.['issue-to-pr'] ?? 4;
+  const issues = loadIssues(ctx.targetDir, ctx.mode, ctx.repoRoot, ctx.logger).slice(0, maxTasks);
   const results: LaneTaskResult[] = [];
 
   ctx.logger.info('lane_start', `Starting Lane 4: GitHub Issue -> TDD Repro -> Draft PR (${issues.length} issues)`, {

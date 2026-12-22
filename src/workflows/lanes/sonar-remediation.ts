@@ -24,6 +24,9 @@ export interface LaneRunContext {
   readonly timeoutMs: number;
   readonly cleanupWorktrees?: boolean;
   readonly killSwitchPath?: string;
+  readonly stressRuns?: number;
+  readonly maxTasksPerShift?: Readonly<Record<string, number>>;
+  readonly maxIterationsPerTask?: number;
 }
 
 function nowIso(): string {

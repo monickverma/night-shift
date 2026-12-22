@@ -14,6 +14,7 @@
     "pull-the-plug": "tsx src/cli.ts pull-the-plug",
     "dashboard": "tsx src/cli.ts dashboard",
     "report": "tsx src/cli.ts report",
+    "deliver": "tsx src/cli.ts deliver",
     "overnight": "tsx src/cli.ts overnight",
     "verify-proofs": "tsx src/cli.ts verify-proofs"
   },

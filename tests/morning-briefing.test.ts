@@ -179,4 +179,37 @@ describe('morning briefing generator', () => {
     expect(artifacts.standupScript).toContain('15,624 reachable states');
     expect(artifacts.standupScript).not.toContain('machine-checked AnTT theorems proved');
   });
+
+  it('renders optional delivery receipts in HTML and Markdown with strict escaping', () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-report-delivery-'));
+    const deliveredState: ShiftState = {
+      ...createSampleState(),
+      delivery: {
+        shiftId: 'shift-demo-briefing',
+        attemptedAt: '2026-12-22T06:00:00.000Z',
+        dryRun: true,
+        allSucceeded: true,
+        results: [
+          {
+            channel: 'slack',
+            status: 'dry_run',
+            target: 'https://hooks.slack.com/services/T1/***',
+            deliveredAt: '2026-12-22T06:00:00.000Z',
+            provider: 'webhook',
+            detail: 'Preview built <script>alert(1)</script>',
+          },
+        ],
+      },
+    };
+
+    const artifacts = generateMorningBriefing(deliveredState, outDir);
+    const html = fs.readFileSync(artifacts.htmlPath, 'utf8');
+    const md = fs.readFileSync(artifacts.mdPath, 'utf8');
+
+    expect(html).toContain('Delivery Receipts (Slack / Discord / Email)');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(md).toContain('## Delivery Receipts (Slack / Discord / Email)');
+    expect(md).toContain('DRY_RUN');
+  });
 });

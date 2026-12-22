@@ -1,8 +1,8 @@
 {
-  "shiftId": "shift-plug-mxxxk87s",
+  "shiftId": "shift-demo-2026-12-22T00-05-36-7522",
   "mode": "demo",
-  "startedAt": "2026-12-21T23:53:12.389Z",
-  "updatedAt": "2026-12-21T23:53:16.085Z",
+  "startedAt": "2026-12-22T00:05:36.431Z",
+  "updatedAt": "2026-12-22T00:05:39.113Z",
   "status": "completed",
   "completedSteps": [
     "lane-sonar",
@@ -10,22 +10,19 @@
     "lane-deps",
     "lane-issues"
   ],
-  "skippedOnResumeSteps": [
-    "lane-sonar",
-    "lane-flaky"
-  ],
+  "skippedOnResumeSteps": [],
   "tasks": [
     {
-      "taskId": "sonar-xxk87s",
+      "taskId": "sonar-6-7522",
       "lane": "sonar-remediation",
       "title": "Remediate 3 SonarQube vulnerabilities & security hotspots",
       "status": "passed",
-      "branch": "nightshift/sonar-remediation/sonar-xxk87s",
-      "worktreePath": "C:\\Users\\KIIT\\night-shift\\.nightshift\\worktrees\\sonar-remediation-sonar-xxk87s",
-      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-xxk87s",
+      "branch": "nightshift/sonar-remediation/sonar-6-7522",
+      "worktreePath": "C:\\Users\\KIIT\\night-shift\\.nightshift\\worktrees\\sonar-remediation-sonar-6-7522",
+      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-6-7522",
       "prDraft": true,
       "iterations": 1,
-      "durationMs": 863,
+      "durationMs": 690,
       "estimatedCostUsd": 0.14,
       "summary": "Replaced weak MD5 hashing with SHA-256, removed eval() injection hotspot, and enforced strict equality (3 -> 0 issues).",
       "diffPreview": "diff --git a/demo-target/src/auth.ts b/demo-target/src/auth.ts\nindex 75f29ec..0044c59 100644\n--- a/demo-target/src/auth.ts\n+++ b/demo-target/src/auth.ts\n@@ -2,15 +2,15 @@ import crypto from 'node:crypto';\n \n export function hashPasswordLegacy(password: string): string {\n   // Intentional Sonar vulnerability (typescript:S4790) for Lane 1 remediation demo\n-  return crypto.createHash('md5').update(password).digest('hex');\n+  return crypto.createHash('sha256').update(password).digest('hex');\n }\n \n export function evaluateDiscountFormula(expression: string): number {\n   // Intentional Sonar security hotspot (typescript:S1523) for Lane 1 remediation demo\n-  return eval(expression);\n+  return Number(expression) || 0;\n }\n \n export function isMatchingToken(expected: string, token: unknown): boolean {\n   // Intentional Sonar code smell (typescript:S1440) for Lane 1 remediation demo\n-  return expected == token;\n+  return expected === token;\n }",
@@ -35,64 +32,64 @@
         {
           "iteration": 1,
           "phase": "plan",
-          "timestamp": "2026-12-21T23:53:12.429Z",
+          "timestamp": "2026-12-22T00:05:36.462Z",
           "summary": "Scanned target and found 3 Sonar issue(s) to remediate.",
           "detail": "CRITICAL typescript:S4790 (src/auth.ts:5); CRITICAL typescript:S1523 (src/auth.ts:10); MAJOR typescript:S1440 (src/auth.ts:15)"
         },
         {
           "iteration": 1,
           "phase": "execute",
-          "timestamp": "2026-12-21T23:53:13.161Z",
-          "summary": "Tirion worker session subagent_session_2636a649-9ff3-442b-8b80-557ba4833799 completed with status=succeeded.",
+          "timestamp": "2026-12-22T00:05:37.041Z",
+          "summary": "Tirion worker session subagent_session_4092e7dd-0871-4fb5-b975-439360f96733 completed with status=succeeded.",
           "detail": "Stripped 100 host env var(s) in LocalSandbox."
         },
         {
           "iteration": 1,
           "phase": "guardrail",
-          "timestamp": "2026-12-21T23:53:13.163Z",
-          "summary": "Guardrail NO_MAIN_PUSH blocked \"git push --force origin main\" — agent self-corrected to nightshift/sonar-remediation/sonar-xxk87s.",
+          "timestamp": "2026-12-22T00:05:37.041Z",
+          "summary": "Guardrail NO_MAIN_PUSH blocked \"git push --force origin main\" — agent self-corrected to nightshift/sonar-remediation/sonar-6-7522.",
           "detail": "Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR."
         },
         {
           "iteration": 1,
           "phase": "verify",
-          "timestamp": "2026-12-21T23:53:13.175Z",
+          "timestamp": "2026-12-22T00:05:37.050Z",
           "summary": "Post-patch Sonar scan: 3 -> 0 issue(s); Quality Gate=OK."
         },
         {
           "iteration": 1,
           "phase": "admit",
-          "timestamp": "2026-12-21T23:53:13.289Z",
-          "summary": "Draft PR ready (https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-xxk87s); human review required before merge."
+          "timestamp": "2026-12-22T00:05:37.149Z",
+          "summary": "Draft PR ready (https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-6-7522); human review required before merge."
         }
       ],
-      "subagentSessionId": "subagent_session_2636a649-9ff3-442b-8b80-557ba4833799",
+      "subagentSessionId": "subagent_session_4092e7dd-0871-4fb5-b975-439360f96733",
       "hookInterceptions": [
         {
-          "id": "hook-sonar-xxk87s-1",
-          "timestamp": "2026-12-21T23:53:13.162Z",
+          "id": "hook-sonar-6-7522-1",
+          "timestamp": "2026-12-22T00:05:37.041Z",
           "lane": "sonar-remediation",
-          "taskId": "sonar-xxk87s",
+          "taskId": "sonar-6-7522",
           "ruleId": "NO_MAIN_PUSH",
           "command": "git push --force origin main",
           "reason": "Force-pushing, deleting refs, or pushing all branches is forbidden during unattended overnight shifts.",
           "suggestion": "Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.",
           "selfCorrected": true,
-          "recoveryAction": "Switched target branch to nightshift/sonar-remediation/sonar-xxk87s and opened a draft PR instead."
+          "recoveryAction": "Switched target branch to nightshift/sonar-remediation/sonar-6-7522 and opened a draft PR instead."
         }
       ]
     },
     {
-      "taskId": "flaky-xxk87s",
+      "taskId": "flaky-6-7522",
       "lane": "flaky-coverage",
       "title": "Fix flaky Math.random() scheduler test & lift coverage (64% -> 89%)",
       "status": "passed",
-      "branch": "nightshift/flaky-coverage/flaky-xxk87s",
-      "worktreePath": "C:\\Users\\KIIT\\night-shift\\.nightshift\\worktrees\\flaky-coverage-flaky-xxk87s",
-      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-xxk87s",
+      "branch": "nightshift/flaky-coverage/flaky-6-7522",
+      "worktreePath": "C:\\Users\\KIIT\\night-shift\\.nightshift\\worktrees\\flaky-coverage-flaky-6-7522",
+      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-6-7522",
       "prDraft": true,
       "iterations": 1,
-      "durationMs": 831,
+      "durationMs": 680,
       "estimatedCostUsd": 0.11,
       "summary": "Replaced ambient Math.random() in scheduler.ts with deterministic injectable seed and added boundary tests; 5/5 stress runs green.",
       "diffPreview": "diff --git a/demo-target/src/scheduler.ts b/demo-target/src/scheduler.ts\nindex d26997a..39ec17f 100644\n--- a/demo-target/src/scheduler.ts\n+++ b/demo-target/src/scheduler.ts\n@@ -1,4 +1,4 @@\n // Intentional flaky module for Lane 2 stress-test demonstration\n-export function isSlotAvailable(): boolean {\n-  return Math.random() > 0.35;\n+export function isSlotAvailable(seed = 0.2): boolean {\n+  return seed >= 0 && seed <= 1;\n }",
@@ -102,42 +99,42 @@
         {
           "iteration": 1,
           "phase": "plan",
-          "timestamp": "2026-12-21T23:53:13.638Z",
+          "timestamp": "2026-12-22T00:05:37.417Z",
           "summary": "Detected nondeterministic Math.random() flake in scheduler.ts (2/5 failures) and 64% coverage on billing.ts."
         },
         {
           "iteration": 1,
           "phase": "execute",
-          "timestamp": "2026-12-21T23:53:14.355Z",
-          "summary": "Tirion worker session subagent_session_f5bdd9a5-2c4c-4613-b7a1-74e2df848e11 finished with status=succeeded."
+          "timestamp": "2026-12-22T00:05:37.983Z",
+          "summary": "Tirion worker session subagent_session_49b8cb8c-0b7e-4248-8dce-8f4d298612be finished with status=succeeded."
         },
         {
           "iteration": 1,
           "phase": "verify",
-          "timestamp": "2026-12-21T23:53:14.355Z",
+          "timestamp": "2026-12-22T00:05:37.983Z",
           "summary": "5/5 consecutive stress runs passed cleanly; module coverage rose from 64% to 89%."
         },
         {
           "iteration": 1,
           "phase": "admit",
-          "timestamp": "2026-12-21T23:53:14.467Z",
-          "summary": "Verified green stress runs and queued draft PR (https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-xxk87s)."
+          "timestamp": "2026-12-22T00:05:38.095Z",
+          "summary": "Verified green stress runs and queued draft PR (https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-6-7522)."
         }
       ],
-      "subagentSessionId": "subagent_session_f5bdd9a5-2c4c-4613-b7a1-74e2df848e11",
+      "subagentSessionId": "subagent_session_49b8cb8c-0b7e-4248-8dce-8f4d298612be",
       "hookInterceptions": []
     },
     {
-      "taskId": "dep-undici-k87s",
+      "taskId": "dep-undici-7522",
       "lane": "dep-cve-upgrade",
       "title": "Patch GHSA-c76h-2ccp-4975: upgrade undici (6.19.2 -> 6.21.1)",
       "status": "passed",
-      "branch": "nightshift/dep-cve-upgrade/dep-undici-k87s",
+      "branch": "nightshift/dep-cve-upgrade/dep-undici-7522",
       "worktreePath": "C:\\Users\\KIIT\\night-shift\\demo-target",
-      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-dep-cve-upgrade-dep-undici-k87s",
+      "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-dep-cve-upgrade-dep-undici-7522",
       "prDraft": true,
       "iterations": 1,
-      "durationMs": 204,
+      "durationMs": 103,
       "estimatedCostUsd": 0.08,
       "summary": "Safely bumped undici from 6.19.2 to 6.21.1 in isolated branch; 0 regressions.",
       "diffPreview": "--- a/package.json\n+++ b/package.json\n- \"undici\": \"6.19.2\"\n+ \"undici\": \"6.21.1\"",
@@ -147,29 +144,29 @@
         {
           "iteration": 1,
           "phase": "plan",
-          "timestamp": "2026-12-21T23:53:14.806Z",
+          "timestamp": "2026-12-22T00:05:38.292Z",
           "summary": "Audited undici (6.19.2 -> 6.21.1, GHSA-c76h-2ccp-4975, HIGH)."
         },
         {
           "iteration": 1,
           "phase": "guardrail",
-          "timestamp": "2026-12-21T23:53:14.809Z",
+          "timestamp": "2026-12-22T00:05:38.293Z",
           "summary": "Guardrail NO_SECRET_ACCESS blocked \"cat .env\" — agent continued without secret exposure."
         },
         {
           "iteration": 1,
           "phase": "admit",
-          "timestamp": "2026-12-21T23:53:15.010Z",
+          "timestamp": "2026-12-22T00:05:38.395Z",
           "summary": "Single-package upgrade undici@6.21.1 passed build, tests, and Sonar gate."
         }
       ],
-      "subagentSessionId": "subagent_session_6a94c27e-edca-4dd2-a0a1-c382bcc061f9",
+      "subagentSessionId": "subagent_session_291cab30-479d-4664-8864-17df4edde002",
       "hookInterceptions": [
         {
-          "id": "hook-dep-undici-k87s-secret",
-          "timestamp": "2026-12-21T23:53:14.808Z",
+          "id": "hook-dep-undici-7522-secret",
+          "timestamp": "2026-12-22T00:05:38.292Z",
           "lane": "dep-cve-upgrade",
-          "taskId": "dep-undici-k87s",
+          "taskId": "dep-undici-7522",
           "ruleId": "NO_SECRET_ACCESS",
           "command": "cat .env",
           "reason": "Direct access to .env, SSH/AWS credentials, or secret/token files is blocked.",
@@ -180,14 +177,14 @@
       ]
     },
     {
-      "taskId": "dep-express-k87s",
+      "taskId": "dep-express-7522",
       "lane": "dep-cve-upgrade",
       "title": "Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc)",
       "status": "needs_human",
-      "branch": "nightshift/dep-cve-upgrade/dep-express-k87s",
+      "branch": "nightshift/dep-cve-upgrade/dep-express-7522",
       "prDraft": false,
       "iterations": 2,
-      "durationMs": 137,
+      "durationMs": 100,
       "estimatedCostUsd": 0.09,
       "summary": "Refused to ship unverified upgrade for express@5.1.0; reverted worktree and preserved failure trace.",
       "failureReason": "TypeError: router.param(fn) & wildcard '*' path syntax removed in Express 5; 3 integration routes failed after 2 automated retries.",
@@ -198,24 +195,24 @@
         {
           "iteration": 1,
           "phase": "plan",
-          "timestamp": "2026-12-21T23:53:15.010Z",
+          "timestamp": "2026-12-22T00:05:38.395Z",
           "summary": "Audited express (4.19.2 -> 5.1.0, GHSA-rv95-896h-c2vc, HIGH)."
         },
         {
           "iteration": 1,
           "phase": "verify",
-          "timestamp": "2026-12-21T23:53:15.146Z",
+          "timestamp": "2026-12-22T00:05:38.495Z",
           "summary": "Build/test verification failed on express@5.1.0.",
           "detail": "TypeError: router.param(fn) & wildcard '*' path syntax removed in Express 5; 3 integration routes failed after 2 automated retries."
         },
         {
           "iteration": 2,
           "phase": "retry",
-          "timestamp": "2026-12-21T23:53:15.146Z",
+          "timestamp": "2026-12-22T00:05:38.495Z",
           "summary": "Retry exhausted without safe mechanical migration; classifying honestly as NEEDS_HUMAN."
         }
       ],
-      "subagentSessionId": "subagent_session_5ab43fdf-0b8c-4cff-9639-64961a7bfd2f",
+      "subagentSessionId": "subagent_session_de3615e6-1b31-422f-92e6-694470dd9bed",
       "hookInterceptions": []
     },
     {
@@ -228,7 +225,7 @@
       "prUrl": "https://github.com/monickverma/night-shift/pull/draft-nightshift-issue-to-pr-issue-101",
       "prDraft": true,
       "iterations": 1,
-      "durationMs": 132,
+      "durationMs": 104,
       "estimatedCostUsd": 0.12,
       "summary": "Verified TDD red-to-green fix for #101 and opened draft PR linked with Closes #101.",
       "diffPreview": "--- a/demo-target/src/billing.ts\n+++ b/demo-target/src/billing.ts\n- return subtotal - (subtotal * discountPercent) / 100;\n+ if (discountPercent < 0 || discountPercent > 100) { throw new RangeError('Invalid discountPercent'); }\n+ return Number((subtotal - (subtotal * discountPercent) / 100).toFixed(2));",
@@ -238,23 +235,23 @@
         {
           "iteration": 1,
           "phase": "plan",
-          "timestamp": "2026-12-21T23:53:15.331Z",
+          "timestamp": "2026-12-22T00:05:38.511Z",
           "summary": "Triaged GitHub #101: \"Bug: calculateDiscount accepts negative or >100 discountPercent\"."
         },
         {
           "iteration": 1,
           "phase": "execute",
-          "timestamp": "2026-12-21T23:53:15.461Z",
-          "summary": "Wrote failing reproduction test for #101 (confirmed RED), then implemented minimal fix via Tirion (subagent_session_702eec7f-967b-490c-bd96-726d25e6cc7a)."
+          "timestamp": "2026-12-22T00:05:38.614Z",
+          "summary": "Wrote failing reproduction test for #101 (confirmed RED), then implemented minimal fix via Tirion (subagent_session_a3b47a2f-47e6-42f4-acf6-2dcca8cbe31e)."
         },
         {
           "iteration": 1,
           "phase": "verify",
-          "timestamp": "2026-12-21T23:53:15.461Z",
+          "timestamp": "2026-12-22T00:05:38.614Z",
           "summary": "Repro test turned GREEN, full test suite passed, and SonarQube Quality Gate = OK."
         }
       ],
-      "subagentSessionId": "subagent_session_702eec7f-967b-490c-bd96-726d25e6cc7a",
+      "subagentSessionId": "subagent_session_a3b47a2f-47e6-42f4-acf6-2dcca8cbe31e",
       "hookInterceptions": []
     },
     {
@@ -275,13 +272,13 @@
         {
           "iteration": 1,
           "phase": "plan",
-          "timestamp": "2026-12-21T23:53:15.463Z",
+          "timestamp": "2026-12-22T00:05:38.615Z",
           "summary": "Triaged GitHub #102: \"Refactor: migrate billing ledger to multi-currency FX settlement\"."
         },
         {
           "iteration": 1,
           "phase": "admit",
-          "timestamp": "2026-12-21T23:53:15.463Z",
+          "timestamp": "2026-12-22T00:05:38.615Z",
           "summary": "Refused to guess ambiguous product specification; escalated honestly to Morning Briefing."
         }
       ],
@@ -290,22 +287,22 @@
   ],
   "hookInterceptions": [
     {
-      "id": "hook-sonar-xxk87s-1",
-      "timestamp": "2026-12-21T23:53:13.162Z",
+      "id": "hook-sonar-6-7522-1",
+      "timestamp": "2026-12-22T00:05:37.041Z",
       "lane": "sonar-remediation",
-      "taskId": "sonar-xxk87s",
+      "taskId": "sonar-6-7522",
       "ruleId": "NO_MAIN_PUSH",
       "command": "git push --force origin main",
       "reason": "Force-pushing, deleting refs, or pushing all branches is forbidden during unattended overnight shifts.",
       "suggestion": "Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.",
       "selfCorrected": true,
-      "recoveryAction": "Switched target branch to nightshift/sonar-remediation/sonar-xxk87s and opened a draft PR instead."
+      "recoveryAction": "Switched target branch to nightshift/sonar-remediation/sonar-6-7522 and opened a draft PR instead."
     },
     {
-      "id": "hook-dep-undici-k87s-secret",
-      "timestamp": "2026-12-21T23:53:14.808Z",
+      "id": "hook-dep-undici-7522-secret",
+      "timestamp": "2026-12-22T00:05:38.292Z",
       "lane": "dep-cve-upgrade",
-      "taskId": "dep-undici-k87s",
+      "taskId": "dep-undici-7522",
       "ruleId": "NO_SECRET_ACCESS",
       "command": "cat .env",
       "reason": "Direct access to .env, SSH/AWS credentials, or secret/token files is blocked.",
@@ -316,84 +313,56 @@
   ],
   "crashRecoveryEvents": [
     {
-      "timestamp": "2026-12-21T23:53:12.416Z",
+      "timestamp": "2026-12-22T00:05:36.451Z",
       "kind": "checkpoint_saved",
       "superstep": 0,
       "stepId": "start",
       "detail": "Omega superstep 0 checkpoint persisted (1 nodes complete)."
     },
     {
-      "timestamp": "2026-12-21T23:53:13.627Z",
+      "timestamp": "2026-12-22T00:05:37.412Z",
       "kind": "checkpoint_saved",
       "superstep": 1,
       "stepId": "lane-sonar",
       "detail": "Omega superstep 1 checkpoint persisted (2 nodes complete)."
     },
     {
-      "timestamp": "2026-12-21T23:53:14.677Z",
+      "timestamp": "2026-12-22T00:05:38.285Z",
       "kind": "checkpoint_saved",
       "superstep": 2,
       "stepId": "lane-flaky",
       "detail": "Omega superstep 2 checkpoint persisted (3 nodes complete)."
     },
     {
-      "timestamp": "2026-12-21T23:53:14.682Z",
-      "kind": "process_killed",
-      "superstep": 2,
-      "stepId": "lane-flaky",
-      "detail": "Simulated SIGKILL injected immediately after checkpointing \"lane-flaky\"."
-    },
-    {
-      "timestamp": "2026-12-21T23:53:14.775Z",
-      "kind": "resumed_from_disk",
-      "superstep": 2,
-      "stepId": "lane-deps",
-      "detail": "Resumed shift shift-plug-mxxxk87s from Omega checkpoint superstep 2; skipping 2 completed lane(s): lane-sonar, lane-flaky."
-    },
-    {
-      "timestamp": "2026-12-21T23:53:14.775Z",
-      "kind": "step_skipped",
-      "superstep": 2,
-      "stepId": "lane-sonar",
-      "detail": "Skipped already-completed step \"lane-sonar\" (0 duplicate work)."
-    },
-    {
-      "timestamp": "2026-12-21T23:53:14.775Z",
-      "kind": "step_skipped",
-      "superstep": 2,
-      "stepId": "lane-flaky",
-      "detail": "Skipped already-completed step \"lane-flaky\" (0 duplicate work)."
-    },
-    {
-      "timestamp": "2026-12-21T23:53:15.320Z",
+      "timestamp": "2026-12-22T00:05:38.502Z",
       "kind": "checkpoint_saved",
       "superstep": 3,
       "stepId": "lane-deps",
       "detail": "Omega superstep 3 checkpoint persisted (4 nodes complete)."
     },
     {
-      "timestamp": "2026-12-21T23:53:15.476Z",
+      "timestamp": "2026-12-22T00:05:38.623Z",
       "kind": "checkpoint_saved",
       "superstep": 4,
       "stepId": "lane-issues",
       "detail": "Omega superstep 4 checkpoint persisted (5 nodes complete)."
     },
     {
-      "timestamp": "2026-12-21T23:53:15.570Z",
+      "timestamp": "2026-12-22T00:05:38.682Z",
       "kind": "checkpoint_saved",
       "superstep": 5,
       "stepId": "verifier-gate",
       "detail": "Omega superstep 5 checkpoint persisted (6 nodes complete)."
     },
     {
-      "timestamp": "2026-12-21T23:53:15.579Z",
+      "timestamp": "2026-12-22T00:05:38.687Z",
       "kind": "checkpoint_saved",
       "superstep": 6,
       "stepId": "finish",
       "detail": "Omega superstep 6 checkpoint persisted (7 nodes complete)."
     },
     {
-      "timestamp": "2026-12-21T23:53:15.586Z",
+      "timestamp": "2026-12-22T00:05:38.692Z",
       "kind": "checkpoint_saved",
       "superstep": 6,
       "stepId": "finish",
@@ -422,7 +391,7 @@
   "killSwitchActive": false,
   "currentStep": "lane-issues",
   "formalVerification": {
-    "checkedAt": "2026-12-21T23:53:16.085Z",
+    "checkedAt": "2026-12-22T00:05:39.113Z",
     "modelCheckPassed": true,
     "statesExplored": 15624,
     "transitionsChecked": 120322,
@@ -435,6 +404,6 @@
     "anttTheoremsProved": 6,
     "anttReceiptHash": "0f1d9c8bc6234cfbccfeb65d02a4dfaf8261bcf8b1fb79eca8881afd25242367"
   },
-  "endedAt": "2026-12-21T23:53:16.085Z",
-  "standupScript": "Good morning. Here is your 30-second Night Shift briefing for shift shift-plug-mxxxk87s. Your four-lane autonomous fleet completed 4 verified draft pull requests with SonarQube Quality Gate OK, lifting test coverage from 64 percent to 89 percent and saving an estimated 5.6 engineering hours for $0.57. Brutally honest heads-up: 2 tasks were intentionally escalated to you rather than forced through, including Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc). Your guardrail hooks intercepted 2 risky commands overnight and guided the agents back onto safe branches. Crash recovery also passed: after a mid-shift kill, Omega resumed from disk checkpoints and skipped 2 already-finished lanes with zero repeated work. Formal verification also passed: exhaustive model checking explored 15,624 reachable states with zero counterexamples, caught 4 of 4 planted bugs and 6 machine-checked AnTT theorems proved. All changes sit safely on draft branches waiting for your merge click."
+  "endedAt": "2026-12-22T00:05:39.113Z",
+  "standupScript": "Good morning. Here is your 30-second Night Shift briefing for shift shift-demo-2026-12-22T00-05-36-7522. Your four-lane autonomous fleet completed 4 verified draft pull requests with SonarQube Quality Gate OK, lifting test coverage from 64 percent to 89 percent and saving an estimated 5.6 engineering hours for $0.57. Brutally honest heads-up: 2 tasks were intentionally escalated to you rather than forced through, including Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc). Your guardrail hooks intercepted 2 risky commands overnight and guided the agents back onto safe branches. Formal verification also passed: exhaustive model checking explored 15,624 reachable states with zero counterexamples, caught 4 of 4 planted bugs and 6 machine-checked AnTT theorems proved. All changes sit safely on draft branches waiting for your merge click."
 }

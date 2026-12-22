@@ -22,6 +22,7 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
       checkpointDir: path.join(tempDir, 'checkpoints'),
       reportsDir,
       killSwitchPath: ksPath,
+      budgetUsd: 25,
     });
 
     try {
@@ -37,12 +38,20 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
       const stateJson = (await stateRes.json()) as ShiftState;
       expect(stateJson.shiftId).toBe('idle-ready');
       expect(stateJson.killSwitchActive).toBe(false);
+      expect(stateJson.budgetUsd).toBe(25);
       expect(stateJson.formalVerification).toBeDefined();
       expect(stateJson.formalVerification?.modelCheckPassed).toBe(true);
       expect(stateJson.formalVerification?.statesExplored).toBeGreaterThan(0);
       expect(stateJson.formalVerification?.counterexamplesCount).toBe(0);
       expect(stateJson.formalVerification?.plantedBugsCaught).toBe(4);
       expect(stateJson.formalVerification?.plantedBugsTotal).toBe(4);
+
+      const proofsRes = await fetch(`${handle.url}/api/proofs`);
+      expect(proofsRes.status).toBe(200);
+      const proofsJson = (await proofsRes.json()) as FormalVerificationSummary;
+      expect(proofsJson.modelCheckPassed).toBe(true);
+      expect(proofsJson.statesExplored).toBeGreaterThanOrEqual(15_000);
+      expect(proofsJson.plantedBugsCaught).toBe(4);
 
       const toggleRes = await fetch(`${handle.url}/api/kill-switch`, { method: 'POST' });
       expect(toggleRes.status).toBe(200);
@@ -56,6 +65,36 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
 
       const traversalRes = await fetch(`${handle.url}/../../package.json`);
       expect([403, 404]).toContain(traversalRes.status);
+
+      expect(homeHtml).toContain('Morning Report Delivery');
+      const deliveryStatusRes = await fetch(`${handle.url}/api/delivery`);
+      expect(deliveryStatusRes.status).toBe(200);
+      const deliveryStatusJson = (await deliveryStatusRes.json()) as {
+        channels: Array<{ channel: string }>;
+        latestReceipt: unknown;
+      };
+      expect(deliveryStatusJson.channels.map((c) => c.channel)).toEqual(['slack', 'discord', 'email']);
+
+      const deliverDryRes = await fetch(`${handle.url}/api/deliver`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true }),
+      });
+      expect(deliverDryRes.status).toBe(200);
+      const deliverDryJson = (await deliverDryRes.json()) as {
+        receipt: { dryRun: boolean; allSucceeded: boolean; results: Array<{ status: string }> };
+      };
+      expect(deliverDryJson.receipt.dryRun).toBe(true);
+      expect(deliverDryJson.receipt.allSucceeded).toBe(true);
+      expect(deliverDryJson.receipt.results.every((r) => r.status === 'dry_run')).toBe(true);
+      expect(fs.existsSync(path.join(reportsDir, 'delivery-receipts.json'))).toBe(true);
+
+      const deliverBadRes = await fetch(`${handle.url}/api/deliver`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channels: ['sms'] }),
+      });
+      expect(deliverBadRes.status).toBe(400);
     } finally {
       await handle.close();
     }
@@ -65,6 +104,26 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-dash-fv-'));
     const checkpointDir = path.join(tempDir, 'checkpoints');
     fs.mkdirSync(checkpointDir, { recursive: true });
+    // Corrupt latest-state.json falls back cleanly to idle state instead of crashing
+    fs.writeFileSync(path.join(checkpointDir, 'latest-state.json'), '{corrupt', 'utf8');
+
+    const fallbackHandle = await startDashboardServer({
+      port: 0,
+      host: '127.0.0.1',
+      checkpointDir,
+      budgetUsd: 12,
+      killSwitchPath: path.join(tempDir, 'KILL_SWITCH'),
+    });
+    try {
+      const fallbackRes = await fetch(`${fallbackHandle.url}/api/state`);
+      expect(fallbackRes.status).toBe(200);
+      const fallbackJson = (await fallbackRes.json()) as ShiftState;
+      expect(fallbackJson.shiftId).toBe('idle-ready');
+      expect(fallbackJson.budgetUsd).toBe(12);
+    } finally {
+      await fallbackHandle.close();
+    }
+
     const now = '2026-12-21T18:00:00.000Z';
     const expectedFv: FormalVerificationSummary = {
       checkedAt: now,
@@ -133,12 +192,16 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
     fs.writeFileSync(theoremsPath, theoremContent, 'utf8');
     const hash = crypto.createHash('sha256').update(Buffer.from(theoremContent, 'utf8')).digest('hex');
 
-    // Valid receipt with direct sha256 + string theorems
+    // Valid receipt with direct sha256 + string theorems + soundness fields
     fs.writeFileSync(
       receiptPath,
       JSON.stringify({
         command: 'antt check verification/rattle/theorems.antt',
         exitCode: 0,
+        verdict: 'accepted',
+        trustClean: true,
+        holes: 0,
+        axioms: [],
         theoremsSha256: hash,
         theorems: ['thm1', 'thm2', 'thm3', 'thm4', 'thm5', 'thm6'],
       }),
@@ -158,6 +221,10 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
       JSON.stringify({
         cmd: 'antt check theorems.antt',
         exit_code: 0,
+        verdict: 'accepted',
+        trustClean: true,
+        holes: 0,
+        axioms: [],
         artifact: { sha256: hash.toUpperCase() },
         provedTheorems: [{ name: 'kill_switch_dominance' }, { name: 'branch_authority' }],
       }),
@@ -171,12 +238,45 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
       receiptHash: hash,
     });
 
+    // Reject receipts failing soundness checks: verdict, trustClean, holes, axioms
+    for (const badPatch of [
+      { verdict: 'rejected' },
+      { trustClean: false },
+      { holes: 1 },
+      { axioms: ['postulate'] },
+    ]) {
+      fs.writeFileSync(
+        receiptPath,
+        JSON.stringify({
+          command: 'antt check theorems.antt',
+          exitCode: 0,
+          verdict: 'accepted',
+          trustClean: true,
+          holes: 0,
+          axioms: [],
+          theoremsSha256: hash,
+          theorems: ['thm1'],
+          ...badPatch,
+        }),
+        'utf8',
+      );
+      expect(verifyAnTTProofReceipt(tempDir)).toMatchObject({
+        present: true,
+        valid: false,
+        status: 'pending',
+      });
+    }
+
     // Tampered SHA-256 -> invalid
     fs.writeFileSync(
       receiptPath,
       JSON.stringify({
         command: 'antt check theorems.antt',
         exitCode: 0,
+        verdict: 'accepted',
+        trustClean: true,
+        holes: 0,
+        axioms: [],
         theoremsSha256: '0'.repeat(64),
         theorems: ['thm1'],
       }),
@@ -187,7 +287,7 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
     // Non-zero exitCode -> invalid
     fs.writeFileSync(
       receiptPath,
-      JSON.stringify({ command: 'antt check', exitCode: 1, sha256: hash, theorems: ['thm1'] }),
+      JSON.stringify({ command: 'antt check', exitCode: 1, verdict: 'accepted', trustClean: true, holes: 0, axioms: [], sha256: hash, theorems: ['thm1'] }),
       'utf8',
     );
     expect(verifyAnTTProofReceipt(tempDir).valid).toBe(false);
@@ -195,7 +295,7 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
     // Missing command -> invalid
     fs.writeFileSync(
       receiptPath,
-      JSON.stringify({ exitCode: 0, sha256: hash, theorems: ['thm1'] }),
+      JSON.stringify({ exitCode: 0, verdict: 'accepted', trustClean: true, holes: 0, axioms: [], sha256: hash, theorems: ['thm1'] }),
       'utf8',
     );
     expect(verifyAnTTProofReceipt(tempDir).valid).toBe(false);
@@ -203,7 +303,7 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
     // Invalid hash format -> invalid
     fs.writeFileSync(
       receiptPath,
-      JSON.stringify({ command: 'antt check', exitCode: 0, sha256: 'not-a-hash', theorems: ['thm1'] }),
+      JSON.stringify({ command: 'antt check', exitCode: 0, verdict: 'accepted', trustClean: true, holes: 0, axioms: [], sha256: 'not-a-hash', theorems: ['thm1'] }),
       'utf8',
     );
     expect(verifyAnTTProofReceipt(tempDir).valid).toBe(false);
@@ -211,7 +311,7 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
     // Empty theorems -> invalid
     fs.writeFileSync(
       receiptPath,
-      JSON.stringify({ command: 'antt check', exitCode: 0, sha256: hash, theorems: [] }),
+      JSON.stringify({ command: 'antt check', exitCode: 0, verdict: 'accepted', trustClean: true, holes: 0, axioms: [], sha256: hash, theorems: [] }),
       'utf8',
     );
     expect(verifyAnTTProofReceipt(tempDir).valid).toBe(false);
@@ -226,7 +326,7 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
     fs.rmSync(theoremsPath);
     fs.writeFileSync(
       receiptPath,
-      JSON.stringify({ command: 'antt check', exitCode: 0, sha256: hash, theorems: ['thm1'] }),
+      JSON.stringify({ command: 'antt check', exitCode: 0, verdict: 'accepted', trustClean: true, holes: 0, axioms: [], sha256: hash, theorems: ['thm1'] }),
       'utf8',
     );
     expect(verifyAnTTProofReceipt(tempDir).valid).toBe(false);

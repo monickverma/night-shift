@@ -1,10 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { loadConfig, loadDotEnv } from './config.js';
+import { loadConfig, loadDotEnv, type NightShiftConfig } from './config.js';
 import { startDashboardServer } from './dashboard/server.js';
 import { isKillSwitchActive } from './hooks/guardrails.js';
 import { ShiftLogger } from './logging/shift-logger.js';
+import {
+  ALL_DELIVERY_CHANNELS,
+  deliverMorningBriefing,
+  getDeliveryChannelStatus,
+} from './report/delivery.js';
 import { generateMorningBriefing } from './report/morning-briefing.js';
+import type { DeliveryBatchResult, DeliveryChannel, ShiftState } from './types.js';
 import {
   runExhaustiveModelCheck,
   verifyPlantedBugDetection,
@@ -22,6 +28,98 @@ function getArgValue(args: readonly string[], flag: string): string | undefined 
     return undefined;
   }
   return args[idx + 1];
+}
+
+function parseChannelList(raw?: string): DeliveryChannel[] | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const valid = new Set<string>(ALL_DELIVERY_CHANNELS);
+  const parsed = raw
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  if (parsed.length === 0) {
+    return undefined;
+  }
+  const invalid = parsed.filter((entry) => !valid.has(entry));
+  if (invalid.length > 0) {
+    throw new Error(
+      `Invalid delivery channel(s): ${invalid.join(', ')}. Supported: ${ALL_DELIVERY_CHANNELS.join(', ')}.`,
+    );
+  }
+  return parsed as DeliveryChannel[];
+}
+
+function printDeliveryReceipt(receipt: DeliveryBatchResult): void {
+  const modeLabel = receipt.dryRun ? ' (DRY RUN)' : '';
+  console.log(`\n[DELIVER] Shift ${receipt.shiftId}${modeLabel}`);
+  for (const res of receipt.results) {
+    const statusTag = res.status.toUpperCase().padEnd(7);
+    const extra = res.error ? ` — ${res.error}` : '';
+    console.log(`  - ${res.channel.padEnd(7)} [${statusTag}] ${res.target}: ${res.detail}${extra}`);
+  }
+}
+
+async function maybeDeliverBriefing(
+  state: ShiftState,
+  config: NightShiftConfig,
+  args: readonly string[],
+): Promise<void> {
+  const dryRun = args.includes('--deliver-dry-run');
+  const explicitDeliver = args.includes('--deliver') || dryRun;
+  const autoDeliver =
+    process.env.NIGHTSHIFT_AUTO_DELIVER === 'true' ||
+    Boolean(config.reporting.delivery?.autoSendOnShiftComplete);
+
+  if (!explicitDeliver && !autoDeliver) {
+    return;
+  }
+
+  const logger = new ShiftLogger(path.resolve(process.cwd(), config.reporting.logFile));
+  const channels = parseChannelList(getArgValue(args, '--channels'));
+  const receipt = await deliverMorningBriefing(state, {
+    config: config.reporting.delivery,
+    channels,
+    dryRun,
+    outputDir: path.resolve(process.cwd(), config.reporting.outputDir),
+    logger,
+  });
+  printDeliveryReceipt(receipt);
+}
+
+async function runDeliverCommand(args: readonly string[], config: NightShiftConfig): Promise<void> {
+  if (args.includes('--status')) {
+    const statuses = getDeliveryChannelStatus(config.reporting.delivery);
+    console.log('\n[DELIVER] Morning Report Delivery Channels');
+    for (const s of statuses) {
+      const readiness = s.enabled && s.configured ? 'READY' : s.enabled ? 'UNCONFIGURED' : 'DISABLED';
+      console.log(`  - ${s.channel.padEnd(7)} [${readiness}] provider=${s.provider} target=${s.target}`);
+    }
+    return;
+  }
+
+  const persisted = loadPersistedShift(config.authority.checkpointDir, getArgValue(args, '--shift-id'));
+  if (!persisted) {
+    throw new Error('No shift state found. Run `npm run demo` first.');
+  }
+
+  const channels = parseChannelList(getArgValue(args, '--channels'));
+  const dryRun = args.includes('--dry-run');
+  const logger = new ShiftLogger(path.resolve(process.cwd(), config.reporting.logFile));
+  const receipt = await deliverMorningBriefing(persisted.state, {
+    config: config.reporting.delivery,
+    channels,
+    dryRun,
+    outputDir: path.resolve(process.cwd(), config.reporting.outputDir),
+    logger,
+  });
+  printDeliveryReceipt(receipt);
+  console.log(`  - Receipts saved: ${path.resolve(process.cwd(), config.reporting.outputDir, 'delivery-receipts.json')}`);
+
+  if (!receipt.allSucceeded) {
+    throw new Error('One or more Morning Report delivery channels failed.');
+  }
 }
 
 function runVerifyProofsCommand(): void {
@@ -112,7 +210,7 @@ async function runPullThePlugCommand(): Promise<void> {
   console.log('[PULL-THE-PLUG] 3/3 Resuming in a fresh process from Omega disk checkpoint...');
 
   const resumed = await resumeNightShift(shiftId, { mode: 'demo' });
-  const briefing = generateMorningBriefing(resumed.state);
+  const briefing = generateMorningBriefing(resumed.state, config.reporting.outputDir);
 
   const sonarRuns = resumed.executedStepCounts['lane-sonar'] ?? 0;
   const flakyRuns = resumed.executedStepCounts['lane-flaky'] ?? 0;
@@ -135,6 +233,12 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
   const config = loadConfig();
   const durationHours = Number(getArgValue(args, '--duration-hours') ?? '6.25');
   const intervalMinutes = Number(getArgValue(args, '--interval-minutes') ?? '15');
+  if (!Number.isFinite(durationHours) || durationHours <= 0) {
+    throw new Error(`Invalid --duration-hours value: must be a positive finite number.`);
+  }
+  if (!Number.isFinite(intervalMinutes) || intervalMinutes <= 0) {
+    throw new Error(`Invalid --interval-minutes value: must be a positive finite number.`);
+  }
   const hasLiveCreds = Boolean(
     process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || process.env.SONAR_TOKEN,
   );
@@ -158,7 +262,15 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
     logger.info('overnight_cycle_start', `Starting overnight cycle #${cycle} (${shiftId})`);
     try {
       const bundle = await runNightShift({ shiftId, mode });
-      generateMorningBriefing(bundle.state);
+      generateMorningBriefing(bundle.state, config.reporting.outputDir);
+      try {
+        await maybeDeliverBriefing(bundle.state, config, args);
+      } catch (deliveryErr) {
+        logger.warn(
+          'overnight_delivery_error',
+          `Morning report delivery failed in cycle #${cycle}: ${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}`,
+        );
+      }
       logger.info(
         'overnight_cycle_done',
         `Completed cycle #${cycle}; remaining=${Math.max(0, Math.round((endAtMs - Date.now()) / 60000))}m`,
@@ -194,26 +306,29 @@ async function main(): Promise<void> {
         targetDir: getArgValue(args, '--target'),
         crashAfterStep: getArgValue(args, '--crash-after-step'),
       });
-      const briefing = generateMorningBriefing(bundle.state);
+      const briefing = generateMorningBriefing(bundle.state, config.reporting.outputDir);
       console.log(`Shift ${bundle.shiftId} finished (${bundle.state.status}). Briefing: ${briefing.htmlPath}`);
+      await maybeDeliverBriefing(bundle.state, config, args);
       break;
     }
     case 'demo': {
       const bundle = await runNightShift({ mode: 'demo' });
-      const briefing = generateMorningBriefing(bundle.state);
+      const briefing = generateMorningBriefing(bundle.state, config.reporting.outputDir);
       console.log(`\nDemo shift ${bundle.shiftId} completed!`);
       console.log(`  - Verified Draft PRs : ${bundle.state.tasks.filter((t) => t.status === 'passed').length}`);
       console.log(`  - Escalated/Refused  : ${bundle.state.tasks.filter((t) => t.status === 'needs_human' || t.status === 'skipped').length}`);
       console.log(`  - Hooks Blocked      : ${bundle.state.hookInterceptions.length}`);
       console.log(`  - Sonar Quality Gate : ${bundle.state.sonarAfter.qualityGate}`);
       console.log(`  - Morning Briefing   : ${briefing.htmlPath}`);
+      await maybeDeliverBriefing(bundle.state, config, args);
       break;
     }
     case 'resume': {
       const mode = args.includes('--live') ? 'live' : 'demo';
       const bundle = await resumeNightShift(getArgValue(args, '--shift-id'), { mode });
-      const briefing = generateMorningBriefing(bundle.state);
+      const briefing = generateMorningBriefing(bundle.state, config.reporting.outputDir);
       console.log(`Resumed shift ${bundle.shiftId} cleanly. Briefing: ${briefing.htmlPath}`);
+      await maybeDeliverBriefing(bundle.state, config, args);
       break;
     }
     case 'pull-the-plug':
@@ -230,8 +345,13 @@ async function main(): Promise<void> {
       if (!persisted) {
         throw new Error('No shift state found. Run `npm run demo` first.');
       }
-      const briefing = generateMorningBriefing(persisted.state);
+      const briefing = generateMorningBriefing(persisted.state, config.reporting.outputDir);
       console.log(`Generated Morning Briefing:\n  HTML: ${briefing.htmlPath}\n  MD  : ${briefing.mdPath}\n  JSON: ${briefing.jsonPath}`);
+      await maybeDeliverBriefing(persisted.state, config, args);
+      break;
+    }
+    case 'deliver': {
+      await runDeliverCommand(args, config);
       break;
     }
     case 'status': {
@@ -256,13 +376,20 @@ async function main(): Promise<void> {
     }
     case 'dashboard': {
       const port = Number(getArgValue(args, '--port') ?? config.dashboard.port);
-      const handle = await startDashboardServer({ port, host: config.dashboard.host });
+      const handle = await startDashboardServer({
+        port,
+        host: config.dashboard.host,
+        checkpointDir: config.authority.checkpointDir,
+        reportsDir: config.reporting.outputDir,
+        killSwitchPath: config.authority.killSwitchPath,
+        budgetUsd: config.authority.maxBudgetUsd,
+      });
       console.log(`Night Shift Columbia Fleet Dashboard running at ${handle.url}`);
       console.log(`Morning Briefing URL: ${handle.url}/report`);
       break;
     }
     default: {
-      console.log('Usage: nightshift <run|demo|resume|pull-the-plug|overnight|verify-proofs|status|report|dashboard>');
+      console.log('Usage: nightshift <run|demo|resume|pull-the-plug|overnight|verify-proofs|status|report|deliver|dashboard>');
     }
   }
 }

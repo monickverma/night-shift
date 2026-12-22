@@ -30,7 +30,8 @@ NIGHT SHIFT ORCHESTRATOR (@future-agi/omega-core AgentWorkflowRunner + sync chec
   Morning Outputs:
     1. Live Fleet Dashboard (`npm run dashboard` -> http://127.0.0.1:4310)
     2. Morning Briefing Report (`reports/morning-briefing.html`, `.md`, `.json`)
-    3. Structured Shift Audit Log (`runs/night-shift.log`)
+    3. Slack / Discord / Email Delivery (`npm run deliver` -> Block Kit, Embeds, HTML+Markdown email)
+    4. Structured Shift Audit Log (`runs/night-shift.log`)
 ```
 
 ---
@@ -73,6 +74,26 @@ npm run dashboard
 # Fleet Control Plane : http://127.0.0.1:4310
 # Morning Briefing    : http://127.0.0.1:4310/report
 ```
+
+### 5. Deliver the Morning Report to Slack, Discord & Email
+
+Zero extra runtime dependencies — supports **Slack Block Kit webhooks**, **Discord color-coded embeds**, and **Email** via **Resend HTTP API** or native zero-dependency **SMTP/STARTTLS**:
+
+```bash
+npm run deliver -- --status                       # Inspect channel readiness (masked targets)
+npm run deliver -- --dry-run                      # Preview payloads & write delivery-receipts.json
+npm run deliver -- --channels slack,discord,email # Send to selected channels
+npm run demo -- --deliver                         # Run demo and deliver immediately after
+```
+
+Configure webhooks and email credentials in `.env` (see `.env.example`):
+
+- **Slack:** `NIGHTSHIFT_SLACK_WEBHOOK_URL`
+- **Discord:** `NIGHTSHIFT_DISCORD_WEBHOOK_URL`
+- **Email:** `NIGHTSHIFT_EMAIL_TO` (+ `RESEND_API_KEY` or `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`)
+- **Auto-send after shifts:** `NIGHTSHIFT_AUTO_DELIVER=true` (or `reporting.delivery.autoSendOnShiftComplete: true` in `nightshift.config.json`)
+
+You can also trigger a **Dry Run Preview** or live **Send Now** directly from the **Morning Report Delivery** panel on the Live Fleet Dashboard (`GET /api/delivery`, `POST /api/deliver`).
 
 ---
 

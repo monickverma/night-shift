@@ -64,6 +64,28 @@
   },
   "reporting": {
     "logFile": "runs/night-shift.log",
-    "outputDir": "reports"
+    "outputDir": "reports",
+    "delivery": {
+      "enabled": true,
+      "autoSendOnShiftComplete": false,
+      "dashboardBaseUrl": "http://127.0.0.1:4310",
+      "timeoutMs": 10000,
+      "slack": {
+        "enabled": true,
+        "username": "Night Shift"
+      },
+      "discord": {
+        "enabled": true,
+        "username": "Night Shift"
+      },
+      "email": {
+        "enabled": true,
+        "provider": "auto",
+        "from": "Night Shift <nightshift@nightshift.local>",
+        "subjectPrefix": "[Night Shift]",
+        "smtpPort": 587,
+        "smtpSecure": false
+      }
+    }
   }
 }

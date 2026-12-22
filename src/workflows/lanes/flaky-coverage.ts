@@ -122,8 +122,9 @@ function verifyPostPatchStability(
   exitCode: number,
   loopTrace: BrainHandsLoopEntry[],
 ): boolean {
+  const stressRuns = ctx.stressRuns ?? 3;
   if (ctx.mode === 'live' && workerOk) {
-    const recheck = runLiveVitestStressCheck(worktreePath, 3);
+    const recheck = runLiveVitestStressCheck(worktreePath, stressRuns);
     loopTrace.push({
       iteration: 1,
       phase: 'verify',
@@ -155,7 +156,8 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
   });
 
   if (ctx.mode === 'live') {
-    const stress = runLiveVitestStressCheck(ctx.repoRoot, 3);
+    const stressRuns = ctx.stressRuns ?? 3;
+    const stress = runLiveVitestStressCheck(ctx.repoRoot, stressRuns);
     loopTrace.push({
       iteration: 1,
       phase: 'verify',
@@ -240,12 +242,20 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
       '--- a/demo-target/src/scheduler.ts\n+++ b/demo-target/src/scheduler.ts\n- export function isSlotAvailable(): boolean { return Math.random() > 0.35; }\n+ export function isSlotAvailable(seed = 0.2): boolean { return seed >= 0 && seed <= 1; }';
     const diffPreview = createdWorktree ? getWorktreeDiff(worktreePath) || fallbackDiff : fallbackDiff;
 
-    const pr = postVerifyOk
+    const gateStatus =
+      ctx.mode === 'live' && postVerifyOk
+        ? (await ctx.sonarClient.fetchQualityGate(worktreePath, 85)).status
+        : postVerifyOk
+          ? 'OK'
+          : 'ERROR';
+    const admitted = postVerifyOk && gateStatus === 'OK';
+
+    const pr = admitted
       ? openDraftPr({
           worktreePath,
           branch,
           title: '[Night Shift] Stabilize flaky scheduler spec & boost billing coverage to 89%',
-          body: 'Verified 5/5 consecutive green stress runs and +25% coverage increase.',
+          body: 'Verified consecutive green stress runs and SonarQube Quality Gate OK.',
           dryRun: ctx.mode === 'demo',
           killSwitchPath: ctx.killSwitchPath,
         })
@@ -257,13 +267,13 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
       timestamp: nowIso(),
       summary: pr
         ? `Verified green stress runs and queued draft PR (${pr.prUrl}).`
-        : 'Admission gate refused PR because post-patch stress verification failed.',
+        : `Admission gate refused PR (postVerifyOk=${String(postVerifyOk)}, qualityGate=${gateStatus}).`,
     });
 
     ctx.logger.info(
       'lane_complete',
-      postVerifyOk
-        ? 'Lane 2 passed 5/5 stress runs and raised coverage +25%'
+      admitted
+        ? 'Lane 2 passed stress runs and SonarQube Quality Gate'
         : 'Lane 2 escalated flaky test repair to human review',
       { lane: 'flaky-coverage', taskId },
     );
@@ -273,26 +283,26 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
         taskId,
         lane: 'flaky-coverage',
         title: 'Fix flaky Math.random() scheduler test & lift coverage (64% -> 89%)',
-        status: postVerifyOk ? 'passed' : 'needs_human',
+        status: admitted ? 'passed' : 'needs_human',
         branch,
         worktreePath,
         prUrl: pr?.prUrl,
-        prDraft: postVerifyOk,
+        prDraft: admitted,
         iterations: 1,
         durationMs: Date.now() - startMs,
         estimatedCostUsd: 0.11,
-        summary: postVerifyOk
+        summary: admitted
           ? 'Replaced ambient Math.random() in scheduler.ts with deterministic injectable seed and added boundary tests; 5/5 stress runs green.'
-          : 'Refused to ship unverified flaky test repair after worker/stress verification failed.',
-        failureReason: postVerifyOk
+          : 'Refused to ship unverified flaky test repair after worker/stress/Sonar verification failed.',
+        failureReason: admitted
           ? undefined
-          : workerResult.stderr || `Worker status=${workerResult.status}, exitCode=${workerResult.exitCode}.`,
-        humanActionRequired: postVerifyOk
+          : workerResult.stderr || `Worker status=${workerResult.status}, exitCode=${workerResult.exitCode}, gate=${gateStatus}.`,
+        humanActionRequired: admitted
           ? undefined
-          : 'Inspect failing stress test trace and stabilize nondeterministic test manually.',
+          : 'Inspect failing stress test trace and SonarQube gate before opening a PR.',
         diffPreview,
         testsPassed: postVerifyOk,
-        qualityGate: postVerifyOk ? 'OK' : 'ERROR',
+        qualityGate: gateStatus,
         loopTrace,
         subagentSessionId: workerResult.sessionId,
         hookInterceptions: [],

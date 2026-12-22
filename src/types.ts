@@ -16,6 +16,31 @@ export type TaskStatus =
 
 export type QualityGateStatus = 'OK' | 'WARN' | 'ERROR';
 
+export type DeliveryChannel = 'slack' | 'discord' | 'email';
+
+export type DeliveryStatus = 'sent' | 'skipped' | 'dry_run' | 'failed';
+
+export interface DeliveryChannelResult {
+  readonly channel: DeliveryChannel;
+  readonly status: DeliveryStatus;
+  readonly target: string;
+  readonly deliveredAt: string;
+  readonly provider?: string;
+  readonly httpStatus?: number;
+  readonly messageId?: string;
+  readonly detail: string;
+  readonly error?: string;
+  readonly payloadPreview?: unknown;
+}
+
+export interface DeliveryBatchResult {
+  readonly shiftId: string;
+  readonly attemptedAt: string;
+  readonly dryRun: boolean;
+  readonly results: readonly DeliveryChannelResult[];
+  readonly allSucceeded: boolean;
+}
+
 export interface BrainHandsLoopEntry {
   readonly iteration: number;
   readonly phase: 'plan' | 'execute' | 'guardrail' | 'verify' | 'retry' | 'admit';
@@ -112,6 +137,7 @@ export interface ShiftState {
   readonly estimatedDevHoursSaved: number;
   readonly killSwitchActive: boolean;
   readonly formalVerification?: FormalVerificationSummary;
+  readonly delivery?: DeliveryBatchResult;
 }
 
 export interface ShiftLogEntry {

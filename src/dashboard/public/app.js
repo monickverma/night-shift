@@ -260,6 +260,98 @@
     renderCheckpoints(state);
   }
 
+  function deliveryStatusBadge(status) {
+    if (status === 'sent') return 'badge badge-ok';
+    if (status === 'dry_run') return 'badge badge-neutral';
+    if (status === 'failed') return 'badge badge-danger';
+    return 'badge badge-warn';
+  }
+
+  function renderDeliveryStatus(data) {
+    const channelFeed = document.getElementById('delivery-channels');
+    const receiptFeed = document.getElementById('delivery-receipt-feed');
+    const pill = document.getElementById('delivery-status-pill');
+    if (!channelFeed || !receiptFeed || !pill) return;
+
+    const channels = data.channels || [];
+    const readyCount = channels.filter((c) => c.enabled && c.configured).length;
+    pill.textContent = `${readyCount}/${channels.length} ready`;
+
+    channelFeed.replaceChildren();
+    for (const ch of channels) {
+      const card = el('div', 'feed-item');
+      const row = el('div', 'proof-row');
+      row.appendChild(el('span', 'mono', ch.channel.toUpperCase()));
+      const label = !ch.enabled ? 'DISABLED' : ch.configured ? 'READY' : 'UNCONFIGURED';
+      const cls = !ch.enabled ? 'badge badge-neutral' : ch.configured ? 'badge badge-ok' : 'badge badge-warn';
+      row.appendChild(el('span', cls, label));
+      card.appendChild(row);
+      card.appendChild(el('div', 'mono-dim', `${ch.provider} · ${ch.target}`));
+      channelFeed.appendChild(card);
+    }
+
+    receiptFeed.replaceChildren();
+    const receipt = data.latestReceipt;
+    if (!receipt || !(receipt.results || []).length) {
+      receiptFeed.appendChild(el('p', 'empty-state', 'No delivery receipts yet. Click Preview (Dry Run) to inspect payloads.'));
+      return;
+    }
+    const header = el('div', 'mono-dim', `Last attempt: ${String(receipt.attemptedAt || '').slice(11, 19)} UTC${receipt.dryRun ? ' · DRY RUN' : ''}`);
+    receiptFeed.appendChild(header);
+    for (const res of receipt.results) {
+      const card = el('div', 'feed-item');
+      const row = el('div', 'proof-row');
+      row.appendChild(el('span', 'mono', `${res.channel.toUpperCase()} (${res.provider || '—'})`));
+      row.appendChild(el('span', deliveryStatusBadge(res.status), String(res.status).replace('_', ' ').toUpperCase()));
+      card.appendChild(row);
+      card.appendChild(el('div', 'mono-dim', res.error ? `${res.detail} — ${res.error}` : res.detail));
+      receiptFeed.appendChild(card);
+    }
+  }
+
+  async function refreshDeliveryStatus() {
+    try {
+      const res = await fetch('/api/delivery');
+      if (res.ok) {
+        renderDeliveryStatus(await res.json());
+      }
+    } catch {
+      // Ignore transient dashboard polling errors
+    }
+  }
+
+  async function triggerDelivery(dryRun) {
+    const dryBtn = document.getElementById('deliver-dry-run-btn');
+    const sendBtn = document.getElementById('deliver-now-btn');
+    const pill = document.getElementById('delivery-status-pill');
+    if (dryBtn) dryBtn.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
+    if (pill) pill.textContent = dryRun ? 'Building preview...' : 'Sending...';
+    try {
+      const res = await fetch('/api/deliver', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        renderDeliveryStatus({ channels: data.channels, latestReceipt: data.receipt });
+      } else if (pill) {
+        pill.textContent = `Error (${res.status})`;
+      }
+    } catch {
+      if (pill) pill.textContent = 'Network error';
+    } finally {
+      if (dryBtn) dryBtn.disabled = false;
+      if (sendBtn) sendBtn.disabled = false;
+    }
+  }
+
+  const dryRunBtn = document.getElementById('deliver-dry-run-btn');
+  if (dryRunBtn) dryRunBtn.addEventListener('click', () => { void triggerDelivery(true); });
+  const sendNowBtn = document.getElementById('deliver-now-btn');
+  if (sendNowBtn) sendNowBtn.addEventListener('click', () => { void triggerDelivery(false); });
+
   document.getElementById('kill-switch-toggle').addEventListener('click', async () => {
     const res = await fetch('/api/kill-switch', { method: 'POST' });
     if (res.ok) {
@@ -272,6 +364,8 @@
     .then((res) => res.json())
     .then((state) => renderAll(state))
     .catch(() => {});
+
+  void refreshDeliveryStatus();
 
   const stream = new EventSource('/api/events');
   stream.addEventListener('state', (event) => {

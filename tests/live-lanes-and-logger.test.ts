@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ShiftLogger, logHuman, logJson } from '../src/logging/shift-logger.js';
+import * as tirionWorker from '../src/sandbox/tirion-worker.js';
+import * as worktreeMod from '../src/sandbox/worktree.js';
 import { SonarClient } from '../src/sonar/client.js';
-import { loadAdvisories, parseNpmAuditJson } from '../src/workflows/lanes/dep-cve-upgrade.js';
+import { loadAdvisories, parseNpmAuditJson, runDepCveUpgradeLane } from '../src/workflows/lanes/dep-cve-upgrade.js';
 import { runFlakyCoverageLane, runLiveVitestStressCheck } from '../src/workflows/lanes/flaky-coverage.js';
-import { loadIssues, parseGitHubIssuesJson } from '../src/workflows/lanes/issue-to-pr.js';
+import { loadIssues, parseGitHubIssuesJson, runIssueToPrLane } from '../src/workflows/lanes/issue-to-pr.js';
 import { runSonarRemediationLane } from '../src/workflows/lanes/sonar-remediation.js';
 
 describe('live lane parsers and ShiftLogger', () => {
@@ -150,5 +152,139 @@ describe('live lane parsers and ShiftLogger', () => {
     const cleanResults = await runSonarRemediationLane({ ...ctx, mode: 'demo', targetDir: cleanDir });
     expect(cleanResults[0].status).toBe('passed');
     expect(cleanResults[0].prDraft).toBe(false);
+  });
+
+  it('caps dep-cve-upgrade and issue-to-pr tasks per maxTasksPerShift config', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-cap-'));
+    fs.mkdirSync(path.join(dir, '.github'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'audit-fixture.json'),
+      JSON.stringify([
+        { packageName: 'pkg-a', currentVersion: '1.0.0', targetVersion: '1.0.1', cve: 'CVE-1', severity: 'HIGH', breakingMajor: false },
+        { packageName: 'pkg-b', currentVersion: '1.0.0', targetVersion: '1.0.1', cve: 'CVE-2', severity: 'HIGH', breakingMajor: false },
+      ]),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, '.github', 'issues.json'),
+      JSON.stringify([
+        { number: 201, title: 'Issue 1', body: 'b1', labels: ['night-shift'] },
+        { number: 202, title: 'Issue 2', body: 'b2', labels: ['night-shift'] },
+      ]),
+      'utf8',
+    );
+    const logger = new ShiftLogger(path.join(dir, 'shift.log'));
+    const ctx = {
+      shiftId: 'shift-cap-1',
+      mode: 'demo' as const,
+      targetDir: dir,
+      repoRoot: dir,
+      worktreeRoot: path.join(dir, 'wt'),
+      checkpointDir: path.join(dir, 'cp'),
+      logger,
+      sonarClient: new SonarClient({ token: '' }),
+      tirionCommand: 'tirion',
+      timeoutMs: 10_000,
+      maxTasksPerShift: { 'dep-cve-upgrade': 1, 'issue-to-pr': 1 },
+    };
+
+    const deps = await runDepCveUpgradeLane(ctx);
+    expect(deps).toHaveLength(1);
+    expect(deps[0].taskId).toContain('pkg-a');
+
+    const issues = await runIssueToPrLane(ctx);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].taskId).toBe('issue-201');
+  });
+
+  it('refuses PR admission in live mode when SonarQube Quality Gate returns ERROR', async () => {
+    const mockSonar = new SonarClient({ token: '' });
+    vi.spyOn(mockSonar, 'fetchIssues').mockResolvedValue([
+      {
+        key: 'k1',
+        rule: 'typescript:S4790',
+        severity: 'CRITICAL',
+        type: 'VULNERABILITY',
+        component: 'src/auth.ts',
+        line: 3,
+        message: 'Weak MD5 hash',
+      },
+    ]);
+    vi.spyOn(mockSonar, 'fetchQualityGate').mockResolvedValue({
+      status: 'ERROR',
+      source: 'local-analyzer',
+      projectKey: 'monickverma_night-shift',
+      conditions: [{ metricKey: 'vulnerabilities', status: 'ERROR', actualValue: '1' }],
+    });
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-live-gate-'));
+    const wtDir = path.join(dir, 'fake-wt');
+    fs.mkdirSync(wtDir, { recursive: true });
+    const logger = new ShiftLogger(path.join(dir, 'shift.log'));
+
+    vi.spyOn(worktreeMod, 'createWorktree').mockImplementation((lane, taskId) => ({
+      lane,
+      taskId,
+      branch: `nightshift/${lane}/${taskId}`,
+      worktreePath: wtDir,
+      baseRef: 'HEAD',
+    }));
+    vi.spyOn(worktreeMod, 'removeWorktree').mockImplementation(() => undefined);
+    const prSpy = vi.spyOn(worktreeMod, 'openDraftPr');
+    vi.spyOn(tirionWorker, 'runTirionInSandbox').mockResolvedValue({
+      sessionId: 'sess-gate-test',
+      status: 'succeeded',
+      stdout: '{}',
+      stderr: '',
+      durationMs: 12,
+      exitCode: 0,
+      replay: {
+        protocol: 'omega-subagent-session-replay/v0',
+        id: 'rep-1',
+        sessionId: 'sess-gate-test',
+        generatedAt: new Date().toISOString(),
+        status: 'succeeded',
+        taskPreview: 'test',
+        profile: { id: 'p', name: 'p', runtime: 'code-agent' },
+        budget: { maxDurationMs: 1000, constraints: [], constrained: false },
+        timeline: [],
+        transcript: {
+          available: true,
+          stdoutPreview: '',
+          stderrPreview: '',
+          stdoutBytes: 0,
+          stderrBytes: 0,
+          truncated: false,
+          complete: true,
+        },
+        findings: [],
+        summary: 'ok',
+      },
+      strippedEnvKeys: [],
+    });
+
+    const ctx = {
+      shiftId: 'shift-gate-err',
+      mode: 'live' as const,
+      targetDir: dir,
+      repoRoot: dir,
+      worktreeRoot: path.join(dir, 'wt'),
+      checkpointDir: path.join(dir, 'cp'),
+      logger,
+      sonarClient: mockSonar,
+      tirionCommand: 'tirion',
+      timeoutMs: 10_000,
+    };
+
+    try {
+      const results = await runSonarRemediationLane(ctx);
+      expect(results).toHaveLength(1);
+      expect(results[0].status).toBe('needs_human');
+      expect(results[0].prDraft).toBe(false);
+      expect(results[0].qualityGate).toBe('ERROR');
+      expect(prSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

@@ -165,6 +165,22 @@ export function verifyAnTTProofReceipt(repoRoot: string = process.cwd()): AnTTPr
     return invalidReceipt(`AnTT proof receipt exitCode must be 0, got ${String(exitCode)}.`);
   }
 
+  if (parsed.verdict !== 'accepted') {
+    return invalidReceipt(`AnTT proof receipt verdict must be "accepted", got ${String(parsed.verdict)}.`);
+  }
+
+  if (parsed.trustClean !== true) {
+    return invalidReceipt('AnTT proof receipt must assert trustClean: true.');
+  }
+
+  if (parsed.holes !== 0) {
+    return invalidReceipt(`AnTT proof receipt must have 0 holes, got ${String(parsed.holes)}.`);
+  }
+
+  if (!Array.isArray(parsed.axioms) || parsed.axioms.length > 0) {
+    return invalidReceipt('AnTT proof receipt must have an empty axioms array ([]).');
+  }
+
   const command = pickStringField(parsed, ['command', 'cmd']);
   if (!command) {
     return invalidReceipt('AnTT proof receipt is missing a non-empty command field.');
@@ -284,9 +300,23 @@ export function loadPersistedShift(checkpointDir: string, shiftId?: string): Per
   return JSON.parse(fs.readFileSync(path.join(dir, files[0].file), 'utf8')) as PersistedShiftBundle;
 }
 
-function buildInitialSonarSnapshot(targetDir: string, mode: 'live' | 'demo'): SonarMetricsSnapshot {
-  const issues = scanLocalSonarIssues(targetDir);
+async function resolveInitialSonarSnapshot(
+  sonarClient: SonarClient,
+  targetDir: string,
+  mode: 'live' | 'demo',
+  logger: ShiftLogger,
+): Promise<SonarMetricsSnapshot> {
   const baselineCoverage = mode === 'demo' ? 64 : 84;
+  if (mode === 'live' && sonarClient.hasLiveCredentials()) {
+    try {
+      const liveIssues = await sonarClient.fetchIssues(targetDir);
+      return summarizeSonarMetrics(liveIssues, baselineCoverage);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.warn('sonar_initial_fallback', `Live SonarQube baseline fetch failed, falling back to local scan: ${msg}`);
+    }
+  }
+  const issues = scanLocalSonarIssues(targetDir);
   return summarizeSonarMetrics(issues, baselineCoverage);
 }
 
@@ -529,6 +559,14 @@ async function executeWorkflow(
     timeoutMs: config.tirion.timeoutMs,
     cleanupWorktrees: options.cleanupWorktrees ?? true,
     killSwitchPath,
+    stressRuns: config.lanes['flaky-coverage'].stressRuns,
+    maxTasksPerShift: {
+      'sonar-remediation': config.lanes['sonar-remediation'].maxTasksPerShift,
+      'flaky-coverage': config.lanes['flaky-coverage'].maxTasksPerShift,
+      'dep-cve-upgrade': config.lanes['dep-cve-upgrade'].maxTasksPerShift,
+      'issue-to-pr': config.lanes['issue-to-pr'].maxTasksPerShift,
+    },
+    maxIterationsPerTask: config.authority.maxIterationsPerTask,
   };
 
   let state: ShiftState = existingBundle
@@ -542,7 +580,7 @@ async function executeWorkflow(
         shiftId,
         mode,
         config,
-        buildInitialSonarSnapshot(targetDir, mode),
+        await resolveInitialSonarSnapshot(sonarClient, targetDir, mode, logger),
         killSwitchPath,
       );
 
@@ -643,6 +681,7 @@ async function executeWorkflow(
       ...state,
       status: 'halted_kill_switch',
       killSwitchActive: true,
+      formalVerification: computeFormalVerificationSummary(repoRoot),
       endedAt: nowIso(),
       updatedAt: nowIso(),
     };

@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   CrashRecoveryEvent,
+  DeliveryBatchResult,
+  DeliveryStatus,
   FormalVerificationSummary,
   HookInterception,
   LaneTaskResult,
@@ -235,6 +237,59 @@ function appendFormalVerificationMarkdown(lines: string[], fv?: FormalVerificati
   );
 }
 
+function deliveryBadgeClass(status: DeliveryStatus): string {
+  if (status === 'sent') return 'badge-ok';
+  if (status === 'dry_run') return 'badge-violet';
+  if (status === 'failed') return 'badge-danger';
+  return 'badge-warn';
+}
+
+function renderDeliveryReceiptsHtml(delivery?: DeliveryBatchResult): string {
+  if (!delivery || delivery.results.length === 0) {
+    return '';
+  }
+  const rows = delivery.results
+    .map(
+      (res) => `
+      <tr>
+        <td><strong>${escapeHtml(res.channel.toUpperCase())}</strong></td>
+        <td><span class="badge ${deliveryBadgeClass(res.status)}">${escapeHtml(res.status.replace('_', ' '))}</span></td>
+        <td class="mono-dim">${escapeHtml(res.provider ?? '—')}</td>
+        <td class="mono-dim">${escapeHtml(res.target)}</td>
+        <td>${escapeHtml(res.error ? `${res.detail} (${res.error})` : res.detail)}</td>
+      </tr>`,
+    )
+    .join('');
+
+  return `
+    <section>
+      <h2>Delivery Receipts (Slack / Discord / Email)</h2>
+      <p class="subtitle">Attempted at ${escapeHtml(delivery.attemptedAt)}${delivery.dryRun ? ' &bull; <strong>DRY RUN</strong>' : ''}</p>
+      <div class="table-wrap"><table><thead><tr><th>Channel</th><th>Status</th><th>Provider</th><th>Target</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>
+    </section>`;
+}
+
+function appendDeliveryReceiptsMarkdown(lines: string[], delivery?: DeliveryBatchResult): void {
+  if (!delivery || delivery.results.length === 0) {
+    return;
+  }
+  lines.push(
+    '',
+    '## Delivery Receipts (Slack / Discord / Email)',
+    '',
+    `- Attempted at \`${delivery.attemptedAt}\`${delivery.dryRun ? ' (**DRY RUN**)' : ''}`,
+    '',
+    '| Channel | Status | Provider | Target | Detail |',
+    '| --- | --- | --- | --- | --- |',
+  );
+  for (const res of delivery.results) {
+    const detail = res.error ? `${res.detail} (${res.error})` : res.detail;
+    lines.push(
+      `| ${res.channel.toUpperCase()} | **${res.status.toUpperCase()}** | \`${res.provider ?? '-'}\` | \`${res.target}\` | ${detail} |`,
+    );
+  }
+}
+
 function renderCrashAuditHtml(events: readonly CrashRecoveryEvent[]): string {
   if (events.length === 0) {
     return '<p class="empty-note">No checkpoint events recorded yet.</p>';
@@ -434,6 +489,7 @@ export function renderMorningBriefingHtml(state: ShiftState, standupScript: stri
       <h2>Formal Mathematical Proofs &amp; Exhaustive Model Check</h2>
       ${renderFormalVerificationHtml(state.formalVerification)}
     </section>
+    ${renderDeliveryReceiptsHtml(state.delivery)}
   </main>
 
   <script>
@@ -538,8 +594,15 @@ export function renderMorningBriefingMarkdown(state: ShiftState, standupScript: 
   }
 
   appendFormalVerificationMarkdown(lines, state.formalVerification);
+  appendDeliveryReceiptsMarkdown(lines, state.delivery);
 
   return `${lines.join('\n')}\n`;
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  const tempPath = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tempPath, content, 'utf8');
+  fs.renameSync(tempPath, filePath);
 }
 
 export function generateMorningBriefing(
@@ -558,9 +621,9 @@ export function generateMorningBriefing(
   const mdPath = path.join(outDir, 'morning-briefing.md');
   const jsonPath = path.join(outDir, 'morning-briefing.json');
 
-  fs.writeFileSync(htmlPath, html, 'utf8');
-  fs.writeFileSync(mdPath, md, 'utf8');
-  fs.writeFileSync(jsonPath, json, 'utf8');
+  writeFileAtomic(htmlPath, html);
+  writeFileAtomic(mdPath, md);
+  writeFileAtomic(jsonPath, json);
 
   return { htmlPath, mdPath, jsonPath, standupScript };
 }

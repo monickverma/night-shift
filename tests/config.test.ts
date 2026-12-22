@@ -51,6 +51,33 @@ describe('config', () => {
     expect(() =>
       validateConfig({ ...cfg, authority: { ...cfg.authority, maxIterationsPerTask: 0 } }),
     ).toThrow(/maxIterationsPerTask/i);
+    expect(() =>
+      validateConfig({
+        ...cfg,
+        reporting: { ...cfg.reporting, delivery: { enabled: true, timeoutMs: -1 } },
+      }),
+    ).toThrow(/timeoutMs/i);
+    expect(() =>
+      validateConfig({
+        ...cfg,
+        reporting: {
+          ...cfg.reporting,
+          delivery: { enabled: true, email: { enabled: true, smtpPort: 70000 } },
+        },
+      }),
+    ).toThrow(/smtpPort/i);
+    expect(() =>
+      validateConfig({
+        ...cfg,
+        reporting: {
+          ...cfg.reporting,
+          delivery: {
+            enabled: true,
+            email: { enabled: true, provider: 'carrier-pigeon' as 'auto' },
+          },
+        },
+      }),
+    ).toThrow(/provider/i);
   });
 
   it('loads .env files cleanly without overriding existing env vars', () => {
