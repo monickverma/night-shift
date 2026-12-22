@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { BrainHandsLoopEntry, LaneTaskResult } from '../../types.js';
+import { verifyLaneUiChanges } from '../../sandbox/browser-verify.js';
 import { runTirionInSandbox } from '../../sandbox/tirion-worker.js';
 import { createWorktree, getWorktreeDiff, openDraftPr, removeWorktree } from '../../sandbox/worktree.js';
 import type { LaneRunContext } from './sonar-remediation.js';
@@ -216,7 +217,7 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
       tirionCommand: ctx.tirionCommand,
       timeoutMs: ctx.timeoutMs,
       killSwitchPath: ctx.killSwitchPath,
-      sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions.json'),
+      sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions-flaky-coverage.json'),
       taskPrompt:
         'Eliminate nondeterministic Math.random() flakiness in scheduler.ts by injecting deterministic seed parameters and add edge-case unit tests for billing.ts to raise coverage above 85%.',
       demoScript: buildDemoFlakyPatchScript(targetRel),
@@ -248,14 +249,29 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
         : postVerifyOk
           ? 'OK'
           : 'ERROR';
-    const admitted = postVerifyOk && gateStatus === 'OK';
+    const browserVerify =
+      postVerifyOk && gateStatus === 'OK'
+        ? await verifyLaneUiChanges({
+            worktreePath,
+            repoRoot: ctx.repoRoot,
+            lane: 'flaky-coverage',
+            taskId,
+            diffPreview,
+            logger: ctx.logger,
+            loopTrace,
+            killSwitchPath: ctx.killSwitchPath,
+            config: ctx.browserVerify,
+          })
+        : undefined;
+    const browserOk = browserVerify === undefined || browserVerify.passed;
+    const admitted = postVerifyOk && gateStatus === 'OK' && browserOk;
 
     const pr = admitted
       ? openDraftPr({
           worktreePath,
           branch,
           title: '[Night Shift] Stabilize flaky scheduler spec & boost billing coverage to 89%',
-          body: 'Verified consecutive green stress runs and SonarQube Quality Gate OK.',
+          body: `Verified consecutive green stress runs and SonarQube Quality Gate OK.${browserVerify?.ran ? `\n- browser_verify: PASS (${browserVerify.targetUrl ?? 'loopback'})` : ''}`,
           dryRun: ctx.mode === 'demo',
           killSwitchPath: ctx.killSwitchPath,
         })
@@ -267,7 +283,7 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
       timestamp: nowIso(),
       summary: pr
         ? `Verified green stress runs and queued draft PR (${pr.prUrl}).`
-        : `Admission gate refused PR (postVerifyOk=${String(postVerifyOk)}, qualityGate=${gateStatus}).`,
+        : `Admission gate refused PR (postVerifyOk=${String(postVerifyOk)}, qualityGate=${gateStatus}, browserOk=${String(browserOk)}).`,
     });
 
     ctx.logger.info(
@@ -296,13 +312,18 @@ export async function runFlakyCoverageLane(ctx: LaneRunContext): Promise<LaneTas
           : 'Refused to ship unverified flaky test repair after worker/stress/Sonar verification failed.',
         failureReason: admitted
           ? undefined
-          : workerResult.stderr || `Worker status=${workerResult.status}, exitCode=${workerResult.exitCode}, gate=${gateStatus}.`,
+          : !browserOk
+            ? browserVerify?.detail
+            : workerResult.stderr || `Worker status=${workerResult.status}, exitCode=${workerResult.exitCode}, gate=${gateStatus}.`,
         humanActionRequired: admitted
           ? undefined
-          : 'Inspect failing stress test trace and SonarQube gate before opening a PR.',
+          : !browserOk
+            ? 'Fix UI errors reported by headless browser_verify before opening a PR.'
+            : 'Inspect failing stress test trace and SonarQube gate before opening a PR.',
         diffPreview,
         testsPassed: postVerifyOk,
         qualityGate: gateStatus,
+        ...(browserVerify ? { browserVerify } : {}),
         loopTrace,
         subagentSessionId: workerResult.sessionId,
         hookInterceptions: [],

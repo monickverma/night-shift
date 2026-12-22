@@ -12,9 +12,11 @@ import {
   tool,
   toolStep,
   agentStep,
+  type AgentWorkflow,
   type AgentWorkflowCheckpoint,
   type AgentWorkflowStepResult,
   type JsonObject,
+  type JsonValue,
 } from '@future-agi/omega-core';
 import { loadConfig, loadDotEnv, resolveLiveModelProvider, type NightShiftConfig } from '../config.js';
 import { isKillSwitchActive } from '../hooks/guardrails.js';
@@ -22,6 +24,7 @@ import { ShiftLogger } from '../logging/shift-logger.js';
 import { SonarClient, scanLocalSonarIssues, summarizeSonarMetrics } from '../sonar/client.js';
 import type {
   CrashRecoveryEvent,
+  ExecutionMode,
   FormalVerificationSummary,
   HookInterception,
   LaneTaskResult,
@@ -50,6 +53,8 @@ export interface PersistedShiftBundle {
 export interface OrchestratorRunOptions {
   readonly shiftId?: string;
   readonly mode?: 'live' | 'demo';
+  readonly executionMode?: ExecutionMode;
+  readonly maxConcurrentLanes?: number;
   readonly targetDir?: string;
   readonly repoRoot?: string;
   readonly configPath?: string;
@@ -242,6 +247,68 @@ export function computeFormalVerificationSummary(
 }
 
 const LANE_STEP_IDS = ['lane-sonar', 'lane-flaky', 'lane-deps', 'lane-issues'] as const;
+type LaneStepId = (typeof LANE_STEP_IDS)[number];
+
+const LANE_STEP_ID_SET = new Set<string>(LANE_STEP_IDS);
+
+const LANE_BASELINE_ESTIMATED_COST_USD: Record<LaneStepId, number> = {
+  'lane-sonar': 0.14,
+  'lane-flaky': 0.11,
+  'lane-deps': 0.17,
+  'lane-issues': 0.15,
+};
+
+function isLaneStepId(nodeId: string): nodeId is LaneStepId {
+  return LANE_STEP_ID_SET.has(nodeId);
+}
+
+function sleepSync(ms: number): void {
+  const buffer = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(buffer), 0, 0, ms);
+}
+
+function writeJsonAtomic(filePath: string, payload: unknown): void {
+  const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+  fs.writeFileSync(tempPath, JSON.stringify(payload, null, 2), 'utf8');
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.renameSync(tempPath, filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const retryable = code === 'EPERM' || code === 'EBUSY';
+      if (attempt < maxAttempts && retryable) {
+        sleepSync(20 * 2 ** (attempt - 1));
+        continue;
+      }
+      try {
+        fs.rmSync(tempPath, { force: true });
+      } catch {
+        // Ignore cleanup failure for temp file
+      }
+      throw err;
+    }
+  }
+}
+
+export function resolveExecutionMode(
+  options: Pick<OrchestratorRunOptions, 'executionMode' | 'maxConcurrentLanes'>,
+  config: NightShiftConfig,
+  existingBundle?: PersistedShiftBundle,
+): ExecutionMode {
+  if (options.executionMode) {
+    return options.executionMode;
+  }
+  if (existingBundle?.state.executionMode) {
+    return existingBundle.state.executionMode;
+  }
+  if (config.authority.executionMode) {
+    return config.authority.executionMode;
+  }
+  const configuredMax = options.maxConcurrentLanes ?? config.authority.maxConcurrentLanes;
+  return configuredMax > 1 ? 'parallel' : 'sequential';
+}
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -264,15 +331,8 @@ export function getLatestStatePath(checkpointDir: string): string {
 export function savePersistedShift(checkpointDir: string, bundle: PersistedShiftBundle): void {
   const dir = path.resolve(checkpointDir);
   fs.mkdirSync(dir, { recursive: true });
-  const target = getCheckpointFilePath(dir, bundle.shiftId);
-  const tempPath = `${target}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(bundle, null, 2), 'utf8');
-  fs.renameSync(tempPath, target);
-
-  const latestPath = getLatestStatePath(dir);
-  const latestTmp = `${latestPath}.tmp`;
-  fs.writeFileSync(latestTmp, JSON.stringify(bundle.state, null, 2), 'utf8');
-  fs.renameSync(latestTmp, latestPath);
+  writeJsonAtomic(getCheckpointFilePath(dir, bundle.shiftId), bundle);
+  writeJsonAtomic(getLatestStatePath(dir), bundle.state);
 }
 
 export function loadPersistedShift(checkpointDir: string, shiftId?: string): PersistedShiftBundle | undefined {
@@ -348,6 +408,8 @@ function computeAfterSonarSnapshot(
 function buildMutableShiftState(
   shiftId: string,
   mode: 'live' | 'demo',
+  executionMode: ExecutionMode,
+  maxConcurrentLanes: number,
   config: NightShiftConfig,
   sonarBefore: SonarMetricsSnapshot,
   killSwitchPath: string,
@@ -356,6 +418,8 @@ function buildMutableShiftState(
   return {
     shiftId,
     mode,
+    executionMode,
+    maxConcurrentLanes,
     startedAt: now,
     updatedAt: now,
     status: 'running',
@@ -422,8 +486,93 @@ const STEP_TO_LANE_KEY: Record<(typeof LANE_STEP_IDS)[number], keyof NightShiftC
   'lane-issues': 'issue-to-pr',
 };
 
+function buildParallelWorkflow(input: {
+  readonly sonarToolName: string;
+  readonly flakyToolName: string;
+  readonly depsToolName: string;
+  readonly issuesToolName: string;
+  readonly gatekeeperId: string;
+}): AgentWorkflow {
+  return {
+    id: 'night-shift-4lane-parallel-workflow',
+    name: 'Night Shift 4-Lane Parallel Fleet',
+    description: 'Disk-checkpointed parallel superstep DAG 4-lane overnight engineering workflow on Omega v1.9.0',
+    entryNodeIds: ['start'],
+    outputNodeId: 'finish',
+    nodes: [
+      { id: 'start', kind: 'input' },
+      { id: 'lane-sonar', kind: 'tool', config: { tool: input.sonarToolName } },
+      { id: 'lane-flaky', kind: 'tool', config: { tool: input.flakyToolName } },
+      { id: 'lane-deps', kind: 'tool', config: { tool: input.depsToolName } },
+      { id: 'lane-issues', kind: 'tool', config: { tool: input.issuesToolName } },
+      { id: 'verifier-gate', kind: 'agent', config: { agentId: input.gatekeeperId, joinInput: 'array' } },
+      { id: 'finish', kind: 'output' },
+    ],
+    edges: [
+      { id: 'start-lane-sonar', source: 'start', target: 'lane-sonar', kind: 'next' },
+      { id: 'start-lane-flaky', source: 'start', target: 'lane-flaky', kind: 'next' },
+      { id: 'start-lane-deps', source: 'start', target: 'lane-deps', kind: 'next' },
+      { id: 'start-lane-issues', source: 'start', target: 'lane-issues', kind: 'next' },
+      { id: 'lane-sonar-verifier-gate', source: 'lane-sonar', target: 'verifier-gate', kind: 'next' },
+      { id: 'lane-flaky-verifier-gate', source: 'lane-flaky', target: 'verifier-gate', kind: 'next' },
+      { id: 'lane-deps-verifier-gate', source: 'lane-deps', target: 'verifier-gate', kind: 'next' },
+      { id: 'lane-issues-verifier-gate', source: 'lane-issues', target: 'verifier-gate', kind: 'next' },
+      { id: 'verifier-gate-finish', source: 'verifier-gate', target: 'finish', kind: 'next' },
+    ],
+  };
+}
+
+function buildPartialParallelCheckpoint(input: {
+  readonly shiftId: string;
+  readonly superstep: number;
+  readonly baseCheckpoint: AgentWorkflowCheckpoint;
+  readonly workflowInput: JsonObject;
+  readonly startStep?: AgentWorkflowStepResult;
+  readonly completedLaneIds: ReadonlySet<string>;
+  readonly completedLaneSteps: ReadonlyMap<string, AgentWorkflowStepResult>;
+  readonly nodeOutputs: Readonly<Record<string, JsonValue>>;
+}): AgentWorkflowCheckpoint | undefined {
+  const orderedCompleted = LANE_STEP_IDS.filter((id) => input.completedLaneIds.has(id));
+  if (orderedCompleted.length === 0) {
+    return undefined;
+  }
+  const allDone = orderedCompleted.length === LANE_STEP_IDS.length;
+  const matchedEdgeSet = new Set<string>(input.baseCheckpoint.matchedEdgeIds);
+  for (const laneId of orderedCompleted) {
+    matchedEdgeSet.add(`${laneId}-verifier-gate`);
+  }
+  const stepsList: JsonObject[] = [];
+  if (input.startStep) {
+    stepsList.push(input.startStep as unknown as JsonObject);
+  }
+  for (const laneId of orderedCompleted) {
+    const step = input.completedLaneSteps.get(laneId);
+    if (step) {
+      stepsList.push(step as unknown as JsonObject);
+    }
+  }
+  const fingerprint = (input.baseCheckpoint as { readonly graphFingerprint?: string }).graphFingerprint;
+  return {
+    id: `partial_${input.shiftId}_s${input.superstep}_${orderedCompleted.length}`,
+    phase: allDone ? 'after_superstep' : 'failed',
+    superstep: input.superstep,
+    createdAt: nowIso(),
+    completedNodeIds: ['start', ...orderedCompleted],
+    scheduledNodeIds: ['start', ...LANE_STEP_IDS],
+    matchedEdgeIds: [...matchedEdgeSet],
+    nextNodeIds: allDone ? ['verifier-gate'] : [],
+    state: {
+      input: input.workflowInput,
+      nodes: { ...input.nodeOutputs },
+      steps: stepsList,
+    },
+    ...(fingerprint ? { graphFingerprint: fingerprint } : {}),
+  } as AgentWorkflowCheckpoint;
+}
+
 function buildNightShiftWorkflowGraph(input: {
   readonly config: NightShiftConfig;
+  readonly executionMode: ExecutionMode;
   readonly killSwitchPath: string;
   readonly laneContext: LaneRunContext;
   readonly getState: () => ShiftState;
@@ -431,9 +580,11 @@ function buildNightShiftWorkflowGraph(input: {
   readonly recordStepRun: (stepId: string) => void;
   readonly recordLearning: (lane: string, taskId: string, summary: string, outcome: string) => Promise<void>;
 }) {
+  let reservedCostUsd = 0;
+
   const makeLaneTool = (
     name: string,
-    stepId: (typeof LANE_STEP_IDS)[number],
+    stepId: LaneStepId,
     runnerFn: (ctx: LaneRunContext) => Promise<LaneTaskResult[]>,
   ) =>
     tool({
@@ -452,35 +603,53 @@ function buildNightShiftWorkflowGraph(input: {
           return { stepId, tasksCompleted: 0, passed: 0, needsHuman: 0, outcome: 'disabled' };
         }
         const currentState = input.getState();
-        if (currentState.totalCostUsd >= currentState.budgetUsd) {
+        const projectedSpend = Number((currentState.totalCostUsd + reservedCostUsd).toFixed(4));
+        if (projectedSpend >= currentState.budgetUsd) {
           input.laneContext.logger.warn(
             'budget_cap_reached',
-            `Skipping ${stepId}: shift spend ($${currentState.totalCostUsd.toFixed(2)}) reached maxBudgetUsd ($${currentState.budgetUsd.toFixed(2)}).`,
+            `Skipping ${stepId}: shift spend+reserved ($${projectedSpend.toFixed(2)}) reached maxBudgetUsd ($${currentState.budgetUsd.toFixed(2)}).`,
             {
               lane: laneKey,
               data: {
                 stepId,
                 totalCostUsd: currentState.totalCostUsd,
+                reservedCostUsd,
                 budgetUsd: currentState.budgetUsd,
               },
             },
           );
           return { stepId, tasksCompleted: 0, passed: 0, needsHuman: 0, outcome: 'budget_exceeded' };
         }
-        input.recordStepRun(stepId);
-        const results = await runnerFn(input.laneContext);
-        const nextState = mergeLaneResults(input.getState(), results, stepId, input.killSwitchPath);
-        input.updateState(nextState);
-        for (const task of results) {
-          await input.recordLearning(task.lane, task.taskId, task.summary, task.status);
-        }
-        return {
-          stepId,
-          tasksCompleted: results.length,
-          passed: results.filter((r) => r.status === 'passed').length,
-          needsHuman: results.filter((r) => r.status === 'needs_human' || r.status === 'skipped').length,
-          outcome: 'executed',
+
+        const estCost = LANE_BASELINE_ESTIMATED_COST_USD[stepId];
+        reservedCostUsd = Number((reservedCostUsd + estCost).toFixed(4));
+        let reservationReleased = false;
+        const releaseReservation = (): void => {
+          if (!reservationReleased) {
+            reservationReleased = true;
+            reservedCostUsd = Math.max(0, Number((reservedCostUsd - estCost).toFixed(4)));
+          }
         };
+
+        try {
+          input.recordStepRun(stepId);
+          const results = await runnerFn(input.laneContext);
+          const nextState = mergeLaneResults(input.getState(), results, stepId, input.killSwitchPath);
+          input.updateState(nextState);
+          releaseReservation();
+          for (const task of results) {
+            await input.recordLearning(task.lane, task.taskId, task.summary, task.status);
+          }
+          return {
+            stepId,
+            tasksCompleted: results.length,
+            passed: results.filter((r) => r.status === 'passed').length,
+            needsHuman: results.filter((r) => r.status === 'needs_human' || r.status === 'skipped').length,
+            outcome: 'executed',
+          };
+        } finally {
+          releaseReservation();
+        }
       },
     });
 
@@ -499,20 +668,29 @@ function buildNightShiftWorkflowGraph(input: {
     instructions: 'Verify all 4 overnight lanes produced mechanical proof and summarize shift admission status.',
   });
 
-  const wf = defineWorkflow({
-    id: 'night-shift-4lane-workflow',
-    name: 'Night Shift 4-Lane Autonomous Fleet',
-    description: 'Disk-checkpointed 4-lane overnight engineering workflow on Omega v1.9.0',
-    steps: [
-      inputStep('start'),
-      toolStep('lane-sonar', sonarTool),
-      toolStep('lane-flaky', flakyTool),
-      toolStep('lane-deps', depsTool),
-      toolStep('lane-issues', issuesTool),
-      agentStep('verifier-gate', gatekeeperAgent),
-      outputStep('finish'),
-    ],
-  });
+  const workflow: AgentWorkflow =
+    input.executionMode === 'parallel'
+      ? buildParallelWorkflow({
+          sonarToolName: sonarTool.name,
+          flakyToolName: flakyTool.name,
+          depsToolName: depsTool.name,
+          issuesToolName: issuesTool.name,
+          gatekeeperId: gatekeeperAgent.spec.id,
+        })
+      : defineWorkflow({
+          id: 'night-shift-4lane-workflow',
+          name: 'Night Shift 4-Lane Autonomous Fleet',
+          description: 'Disk-checkpointed 4-lane overnight engineering workflow on Omega v1.9.0',
+          steps: [
+            inputStep('start'),
+            toolStep('lane-sonar', sonarTool),
+            toolStep('lane-flaky', flakyTool),
+            toolStep('lane-deps', depsTool),
+            toolStep('lane-issues', issuesTool),
+            agentStep('verifier-gate', gatekeeperAgent),
+            outputStep('finish'),
+          ],
+        }).workflow;
 
   const app = createOmega({
     agents: [gatekeeperAgent],
@@ -520,7 +698,7 @@ function buildNightShiftWorkflowGraph(input: {
     providers: liveModel.providers.length > 0 ? liveModel.providers : undefined,
   });
 
-  return { wf, app, gatekeeperSpec: gatekeeperAgent.spec };
+  return { workflow, app, gatekeeperSpec: gatekeeperAgent.spec };
 }
 
 async function executeWorkflow(
@@ -531,6 +709,10 @@ async function executeWorkflow(
   loadDotEnv(path.join(repoRoot, '.env'));
   const config = loadConfig(options.configPath);
   const mode = options.mode ?? existingBundle?.state.mode ?? 'demo';
+  const executionMode = resolveExecutionMode(options, config, existingBundle);
+  const configuredMaxConcurrent = options.maxConcurrentLanes ?? config.authority.maxConcurrentLanes;
+  const maxConcurrentLanes =
+    executionMode === 'parallel' ? Math.max(1, Math.min(configuredMaxConcurrent, LANE_STEP_IDS.length)) : 1;
   const targetDir = path.resolve(
     options.targetDir ?? (mode === 'demo' ? path.join(repoRoot, 'demo-target') : repoRoot),
   );
@@ -567,6 +749,7 @@ async function executeWorkflow(
       'issue-to-pr': config.lanes['issue-to-pr'].maxTasksPerShift,
     },
     maxIterationsPerTask: config.authority.maxIterationsPerTask,
+    browserVerify: config.browserVerify,
   };
 
   let state: ShiftState = existingBundle
@@ -579,6 +762,8 @@ async function executeWorkflow(
     : buildMutableShiftState(
         shiftId,
         mode,
+        executionMode,
+        maxConcurrentLanes,
         config,
         await resolveInitialSonarSnapshot(sonarClient, targetDir, mode, logger),
         killSwitchPath,
@@ -604,8 +789,55 @@ async function executeWorkflow(
     return bundle;
   };
 
-  const { wf, app, gatekeeperSpec } = buildNightShiftWorkflowGraph({
+  const workflowInput: JsonObject = {
+    shiftId,
+    mode,
+    executionMode,
+    targetDir,
+  };
+
+  let baseSuperstepCheckpoint: AgentWorkflowCheckpoint | undefined =
+    existingBundle?.latestCheckpoint && existingBundle.latestCheckpoint.completedNodeIds.includes('start')
+      ? existingBundle.latestCheckpoint
+      : undefined;
+  let startStepRecord: AgentWorkflowStepResult | undefined = existingBundle?.steps.find(
+    (s) => s.nodeId === 'start',
+  );
+  const completedLaneIds = new Set<string>(
+    existingBundle?.latestCheckpoint?.completedNodeIds.filter(isLaneStepId) ?? [],
+  );
+  const completedLaneSteps = new Map<string, AgentWorkflowStepResult>(
+    (existingBundle?.steps ?? [])
+      .filter((s) => isLaneStepId(s.nodeId) && s.status === 'succeeded')
+      .map((s) => [s.nodeId, s]),
+  );
+  const existingNodesObj = isPlainRecord(existingBundle?.latestCheckpoint?.state?.nodes)
+    ? (existingBundle.latestCheckpoint.state.nodes as Record<string, JsonValue>)
+    : {};
+  const parallelNodeOutputs: Record<string, JsonValue> = { ...existingNodesObj };
+
+  const persistCrashAndExit = (cp: AgentWorkflowCheckpoint, stepId: string): never => {
+    const crashEvent: CrashRecoveryEvent = {
+      timestamp: nowIso(),
+      kind: 'process_killed',
+      superstep: cp.superstep,
+      stepId,
+      detail: `Simulated SIGKILL injected immediately after checkpointing "${stepId}".`,
+    };
+    state = {
+      ...state,
+      status: 'crashed',
+      updatedAt: nowIso(),
+      crashRecoveryEvents: [...state.crashRecoveryEvents, crashEvent],
+    };
+    logger.error('simulated_sigkill', crashEvent.detail, { data: { shiftId, step: stepId, executionMode } });
+    persist(cp);
+    process.exit(137);
+  };
+
+  const { workflow, app, gatekeeperSpec } = buildNightShiftWorkflowGraph({
     config,
+    executionMode,
     killSwitchPath,
     laneContext,
     getState: () => state,
@@ -620,16 +852,66 @@ async function executeWorkflow(
     },
   });
 
+  const handleParallelStepFinished = (
+    nodeId: string,
+    stepResult: AgentWorkflowStepResult,
+    superstep: number,
+  ): void => {
+    if (executionMode !== 'parallel') {
+      return;
+    }
+    if (nodeId === 'start') {
+      startStepRecord = stepResult;
+      parallelNodeOutputs.start = (stepResult.output ?? null) as JsonValue;
+      return;
+    }
+    if (!isLaneStepId(nodeId) || stepResult.status !== 'succeeded') {
+      return;
+    }
+    completedLaneIds.add(nodeId);
+    completedLaneSteps.set(nodeId, stepResult);
+    parallelNodeOutputs[nodeId] = (stepResult.output ?? null) as JsonValue;
+    if (!baseSuperstepCheckpoint) {
+      return;
+    }
+    const partialCp = buildPartialParallelCheckpoint({
+      shiftId,
+      superstep,
+      baseCheckpoint: baseSuperstepCheckpoint,
+      workflowInput,
+      startStep: startStepRecord,
+      completedLaneIds,
+      completedLaneSteps,
+      nodeOutputs: parallelNodeOutputs,
+    });
+    if (!partialCp) {
+      return;
+    }
+    steps = [...(startStepRecord ? [startStepRecord] : []), ...completedLaneSteps.values()];
+    persist(partialCp);
+    if (options.crashAfterStep === nodeId) {
+      persistCrashAndExit(partialCp, nodeId);
+    }
+  };
+
   const runStore = new FileWorkflowRunStore(path.join(checkpointDir, 'omega-workflow-runs.json'));
   const runner = new AgentWorkflowRunner({
     runtime: app.runtime,
     agents: [gatekeeperSpec],
     journal: false,
     durability: 'sync',
+    maxConcurrency: maxConcurrentLanes,
     onEvent: async (event) => {
+      if (event.kind === 'workflow.step.finished' && event.nodeId && event.step) {
+        handleParallelStepFinished(event.nodeId, event.step, event.superstep ?? 1);
+        return;
+      }
       if (event.kind === 'workflow.checkpointed' && event.checkpoint) {
         const cp = event.checkpoint;
         checkpoints.push(cp);
+        if (executionMode === 'parallel' && cp.superstep === 0 && cp.completedNodeIds.includes('start')) {
+          baseSuperstepCheckpoint = cp;
+        }
         const lastCompleted = cp.completedNodeIds[cp.completedNodeIds.length - 1] ?? 'start';
         const recoveryEvent: CrashRecoveryEvent = {
           timestamp: nowIso(),
@@ -644,37 +926,16 @@ async function executeWorkflow(
           crashRecoveryEvents: [...state.crashRecoveryEvents, recoveryEvent],
         };
         logger.checkpoint('omega_checkpoint', recoveryEvent.detail, {
-          data: { shiftId, superstep: cp.superstep, completedNodeIds: cp.completedNodeIds },
+          data: { shiftId, superstep: cp.superstep, completedNodeIds: cp.completedNodeIds, executionMode },
         });
         persist(cp);
 
         if (options.crashAfterStep && cp.completedNodeIds.includes(options.crashAfterStep)) {
-          const crashEvent: CrashRecoveryEvent = {
-            timestamp: nowIso(),
-            kind: 'process_killed',
-            superstep: cp.superstep,
-            stepId: options.crashAfterStep,
-            detail: `Simulated SIGKILL injected immediately after checkpointing "${options.crashAfterStep}".`,
-          };
-          state = {
-            ...state,
-            status: 'crashed',
-            updatedAt: nowIso(),
-            crashRecoveryEvents: [...state.crashRecoveryEvents, crashEvent],
-          };
-          logger.error('simulated_sigkill', crashEvent.detail, { data: { shiftId, step: options.crashAfterStep } });
-          persist(cp);
-          process.exit(137);
+          persistCrashAndExit(cp, options.crashAfterStep);
         }
       }
     },
   });
-
-  const workflowInput: JsonObject = {
-    shiftId,
-    mode,
-    targetDir,
-  };
 
   const finalizeKillSwitchHalt = (): PersistedShiftBundle => {
     state = {
@@ -741,7 +1002,7 @@ async function executeWorkflow(
     });
 
     const output = await runner.resume(
-      wf.workflow,
+      workflow,
       { input: workflowInput, sessionId: shiftId, workspaceId: 'night-shift' },
       {
         checkpoint: cp,
@@ -755,16 +1016,16 @@ async function executeWorkflow(
       if (halted) return halted;
     }
     await runStore.save({
-      workflow: wf.workflow,
+      workflow,
       input: { input: workflowInput, sessionId: shiftId, workspaceId: 'night-shift' },
       run: output,
-      metadata: { shiftId, resumed: true },
+      metadata: { shiftId, resumed: true, executionMode, maxConcurrentLanes },
     });
   } else {
-    logger.info('shift_start', `Starting Night Shift ${shiftId} in ${mode} mode`, {
-      data: { shiftId, mode, targetDir },
+    logger.info('shift_start', `Starting Night Shift ${shiftId} in ${mode} mode (${executionMode}, maxConcurrency=${maxConcurrentLanes})`, {
+      data: { shiftId, mode, executionMode, maxConcurrentLanes, targetDir },
     });
-    const output = await runner.run(wf.workflow, {
+    const output = await runner.run(workflow, {
       input: workflowInput,
       sessionId: shiftId,
       workspaceId: 'night-shift',
@@ -775,10 +1036,10 @@ async function executeWorkflow(
       if (halted) return halted;
     }
     await runStore.save({
-      workflow: wf.workflow,
+      workflow,
       input: { input: workflowInput, sessionId: shiftId, workspaceId: 'night-shift' },
       run: output,
-      metadata: { shiftId, resumed: false },
+      metadata: { shiftId, resumed: false, executionMode, maxConcurrentLanes },
     });
   }
 

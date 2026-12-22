@@ -2,6 +2,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { evaluateGuardrailHook } from '../hooks/guardrails.js';
+import {
+  cleanupWorktreeKernel,
+  type CleanupWorktreeDecision,
+} from '../verification/verified-kernel.js';
 
 export interface WorktreeInfo {
   readonly lane: string;
@@ -125,13 +129,60 @@ export function listWorktreeEntries(repoRoot = process.cwd()): WorktreeEntry[] {
   return entries;
 }
 
+const RETRYABLE_GIT_LOCK_RE =
+  /index\.lock|config\.lock|packed-refs\.lock|Unable to create '.*\.lock'|File exists|Permission denied|being used by another process/i;
+
+function sleepSync(ms: number): void {
+  const buffer = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(buffer), 0, 0, ms);
+}
+
+function getErrorOutput(err: unknown): string {
+  if (!(err instanceof Error)) {
+    return String(err);
+  }
+  const stderr = (err as { stderr?: string | Buffer }).stderr;
+  const stderrText = typeof stderr === 'string' ? stderr : Buffer.isBuffer(stderr) ? stderr.toString('utf8') : '';
+  return `${err.message}\n${stderrText}`;
+}
+
 function runGit(args: readonly string[], cwd: string): string {
   const gitExecutable = resolveSystemBinary('git');
-  return execFileSync(gitExecutable, [...args], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return execFileSync(gitExecutable, [...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    } catch (err) {
+      if (attempt < maxAttempts && RETRYABLE_GIT_LOCK_RE.test(getErrorOutput(err))) {
+        sleepSync(25 * 2 ** (attempt - 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(`git ${args.join(' ')} failed after ${maxAttempts} retries.`);
+}
+
+function removeDirWithRetry(targetPath: string): void {
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.rmSync(targetPath, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'ENOTEMPTY';
+      if (attempt < maxAttempts && retryable) {
+        sleepSync(25 * 2 ** (attempt - 1));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 export function resolveBaseRef(repoRoot: string): string {
@@ -192,11 +243,20 @@ export function createWorktree(
   }
 
   const baseRef = resolveBaseRef(repoRoot);
-  runGit(['worktree', 'add', '-B', branch, worktreePath, baseRef], repoRoot);
+  const lockReason = `nightshift:${safeLane}/${safeTask}`;
   try {
-    runGit(['worktree', 'lock', '--reason', `nightshift:${safeLane}/${safeTask}`, worktreePath], repoRoot);
-  } catch {
-    // Non-fatal if git version lacks lock reason support
+    runGit(['worktree', 'add', '--lock', '--reason', lockReason, '-B', branch, worktreePath, baseRef], repoRoot);
+  } catch (err) {
+    if (/unknown option.*lock/i.test(getErrorOutput(err))) {
+      runGit(['worktree', 'add', '-B', branch, worktreePath, baseRef], repoRoot);
+      try {
+        runGit(['worktree', 'lock', '--reason', lockReason, worktreePath], repoRoot);
+      } catch {
+        // Non-fatal if git version lacks lock reason support
+      }
+    } else {
+      throw err;
+    }
   }
 
   return {
@@ -206,6 +266,29 @@ export function createWorktree(
     worktreePath,
     baseRef,
   };
+}
+
+export function evaluateSharedWorktreeCleanup(
+  worktreePath: string,
+  repoRoot = process.cwd(),
+): CleanupWorktreeDecision {
+  const resolvedTarget = path.resolve(worktreePath);
+  let otherLockedCount = 0;
+  try {
+    const entries = listWorktreeEntries(repoRoot);
+    for (const entry of entries) {
+      if (path.resolve(entry.path) !== resolvedTarget && entry.locked) {
+        otherLockedCount += 1;
+      }
+    }
+  } catch {
+    // Default conservatively if worktree list fails
+  }
+  return cleanupWorktreeKernel({
+    heldByLaneA: true,
+    heldByLaneB: otherLockedCount > 0,
+    otherRefs: otherLockedCount > 1 ? otherLockedCount - 1 : 0,
+  });
 }
 
 export function removeWorktree(
@@ -231,11 +314,14 @@ export function removeWorktree(
   } catch {
     assertStrictlyInsideWorktreeBase(worktreePath, worktreeBase);
     if (fs.existsSync(worktreePath)) {
-      fs.rmSync(worktreePath, { recursive: true, force: true });
+      removeDirWithRetry(worktreePath);
     }
     try {
-      // Locked concurrent worktrees are preserved by git worktree prune
-      runGit(['worktree', 'prune'], repoRoot);
+      const cleanup = evaluateSharedWorktreeCleanup(worktreePath, repoRoot);
+      // Theorem 3 (cleanupWorktreeKernel): only prune when no other locked lane holds a ref.
+      if (cleanup.freed) {
+        runGit(['worktree', 'prune'], repoRoot);
+      }
     } catch {
       // Non-fatal cleanup
     }

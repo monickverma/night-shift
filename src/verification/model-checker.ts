@@ -7,6 +7,12 @@ import {
   type GuardrailContext,
   type GuardrailResult,
 } from '../hooks/guardrails.js';
+import {
+  admissionGateKernel,
+  budgetStepKernel,
+  cleanupWorktreeKernel,
+  crashRecoveryParallelKernel,
+} from './verified-kernel.js';
 
 export type ModelLaneId = 'sonar' | 'flaky' | 'deps' | 'issues';
 
@@ -191,7 +197,7 @@ const PLANTED_BUG_SPECS: readonly {
 
 function resolveConfig(options: ModelCheckOptions): ResolvedModelConfig {
   return {
-    maxConcurrentLanes: options.maxConcurrentLanes ?? 2,
+    maxConcurrentLanes: options.maxConcurrentLanes ?? 4,
     maxIterationsPerTask: options.maxIterationsPerTask ?? 2,
     maxBudgetUsd: options.maxBudgetUsd ?? 8,
     costPerLaneUsd: options.costPerLaneUsd ?? 2,
@@ -389,7 +395,16 @@ function collectLaneStartTransitions(
 
   for (let i = 0; i < state.lanes.length; i += 1) {
     const lane = state.lanes[i];
-    if (lane.status !== 'queued' || lane.iterations >= config.maxIterationsPerTask) {
+    const stepCheck = budgetStepKernel(
+      {
+        spend: state.spentUsd,
+        maxBudget: config.maxBudgetUsd,
+        iter: lane.iterations,
+        maxIters: config.maxIterationsPerTask,
+      },
+      config.costPerLaneUsd,
+    );
+    if (lane.status !== 'queued' || !stepCheck.executed) {
       continue;
     }
     const nextLane: LaneProtocolState = {
@@ -462,7 +477,13 @@ function pushAdmissionTransition(
   config: ResolvedModelConfig,
   out: Transition[],
 ): void {
-  const proofValid = lane.testsPassed && lane.qualityGateOk && !state.allowAutoMerge;
+  const proofValid = admissionGateKernel({
+    testsPassed: lane.testsPassed,
+    qualityGate: lane.qualityGateOk ? 'QG_OK' : 'QG_ERROR',
+    openDraftPrOnly: true,
+    autoMerge: state.allowAutoMerge,
+    guardrailAllowed: true,
+  });
   const admitPr = proofValid || config.mutant === 'unverified_pr_admission';
   const nextStatus: ModelLaneStatus = admitPr ? 'admitted' : 'escalated';
   const nextRefCount = lane.holdsWorktreeRef
@@ -517,10 +538,14 @@ function collectCrashCleanupTransitions(
     if (lane.status !== 'crashed') {
       continue;
     }
-    const nextRefCount = lane.holdsWorktreeRef
-      ? state.sharedObjectRefCount - 1
-      : state.sharedObjectRefCount;
-    const earlyFreeBug = config.mutant === 'shared_resource_early_free' && nextRefCount > 0;
+    const heldByLaneB = state.sharedObjectRefCount > (lane.holdsWorktreeRef ? 1 : 0);
+    const cleanup = cleanupWorktreeKernel({
+      heldByLaneA: lane.holdsWorktreeRef,
+      heldByLaneB,
+      otherRefs: Math.max(0, state.sharedObjectRefCount - (lane.holdsWorktreeRef ? 1 : 0) - (heldByLaneB ? 1 : 0)),
+    });
+    const nextRefCount = cleanup.refCount;
+    const earlyFreeBug = config.mutant === 'shared_resource_early_free' && !cleanup.freed;
     const nextLane: LaneProtocolState = {
       ...lane,
       status: 'queued',
@@ -545,7 +570,13 @@ function buildResumedLanes(
   mutant?: PlantedBugId,
 ): readonly LaneProtocolState[] {
   if (mutant !== 'missing_checkpoint_dedup') {
-    return lanes;
+    return lanes.map((lane, idx) => {
+      const plan = crashRecoveryParallelKernel(lanes.length, idx, lane.checkpointed);
+      if (plan.totalRuns !== 1) {
+        throw new Error(`Crash recovery kernel violated exact-once for lane ${lane.id}.`);
+      }
+      return plan.resumeRuns === 0 ? lane : { ...lane, status: 'queued' as const };
+    });
   }
   const firstCheckpointed = lanes.findIndex((lane) => lane.checkpointed);
   if (firstCheckpointed < 0) {

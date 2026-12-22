@@ -167,7 +167,8 @@ describe('exhaustive BFS state-space model checker', () => {
       ],
       sharedObjectRefCount: 3,
     };
-    expect(evaluateProtocolInvariants(overConcurrentState)).toContain('BUDGET_AND_ITERATION_BOUNDS');
+    expect(evaluateProtocolInvariants(overConcurrentState, { maxConcurrentLanes: 2 })).toContain('BUDGET_AND_ITERATION_BOUNDS');
+    expect(evaluateProtocolInvariants(overConcurrentState, { maxConcurrentLanes: 4 })).not.toContain('BUDGET_AND_ITERATION_BOUNDS');
 
     const overIterationState: ProtocolState = {
       ...refMismatchState,

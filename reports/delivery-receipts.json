@@ -1,206 +1,31 @@
 {
-  "shiftId": "shift-demo-2026-12-22T00-05-36-7522",
-  "attemptedAt": "2026-12-22T00:06:00.397Z",
-  "dryRun": true,
+  "shiftId": "shift-demo-2026-12-22T00-22-51-5646",
+  "attemptedAt": "2026-12-22T00:22:54.447Z",
+  "dryRun": false,
   "results": [
     {
       "channel": "slack",
-      "status": "dry_run",
-      "target": "dry-run-preview",
-      "deliveredAt": "2026-12-22T00:06:00.391Z",
+      "status": "skipped",
+      "target": "unconfigured",
+      "deliveredAt": "2026-12-22T00:22:54.444Z",
       "provider": "webhook",
-      "detail": "Dry-run preview built for Slack Block Kit payload (0 network calls).",
-      "payloadPreview": {
-        "text": "Night Shift Morning Briefing (shift-demo-2026-12-22T00-05-36-7522): 4 draft PRs, 2 needing human, Sonar Gate OK.",
-        "username": "Night Shift",
-        "blocks": [
-          {
-            "type": "header",
-            "text": {
-              "type": "plain_text",
-              "text": "Night Shift Morning Briefing — OK"
-            }
-          },
-          {
-            "type": "context",
-            "elements": [
-              {
-                "type": "mrkdwn",
-                "text": "Shift `shift-demo-2026-12-22T00-05-36-7522`  •  Mode: *DEMO*  •  Status: *completed*  •  Duration: 2s  •  Cost: $0.57 / $15.00  •  <http://127.0.0.1:4310/report|View Full Report>"
-              }
-            ]
-          },
-          {
-            "type": "section",
-            "fields": [
-              {
-                "type": "mrkdwn",
-                "text": "*Verified Draft PRs*\n4"
-              },
-              {
-                "type": "mrkdwn",
-                "text": "*Needs Human / Refused*\n2"
-              },
-              {
-                "type": "mrkdwn",
-                "text": "*Sonar Quality Gate*\nOK"
-              },
-              {
-                "type": "mrkdwn",
-                "text": "*Coverage Delta*\n64% → 89%"
-              },
-              {
-                "type": "mrkdwn",
-                "text": "*Hooks Blocked*\n2"
-              },
-              {
-                "type": "mrkdwn",
-                "text": "*Time Saved / Cost*\n5.6h / $0.57"
-              }
-            ]
-          },
-          {
-            "type": "divider"
-          },
-          {
-            "type": "section",
-            "text": {
-              "type": "mrkdwn",
-              "text": "*30-Second Standup*\n>Good morning. Here is your 30-second Night Shift briefing for shift shift-demo-2026-12-22T00-05-36-7522. Your four-lane autonomous fleet completed 4 verified draft pull requests with SonarQube Quality Gate OK, lifting test coverage from 64 percent to 89 percent and saving an estimated 5.6 engineering hours for $0.57. Brutally honest heads-up: 2 tasks were intentionally escalated to you rather than forced through, including Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc). Your guardrail hooks intercepted 2 risky commands overnight and guided the agents back onto safe branches. Formal verification also passed: exhaustive model checking explored 15,624 reachable states with zero counterexamples, caught 4 of 4 planted bugs and 6 machine-checked AnTT theorems proved. All changes sit safely on draft branches waiting for your merge click."
-            }
-          },
-          {
-            "type": "section",
-            "text": {
-              "type": "mrkdwn",
-              "text": "*Verified Draft PRs Ready for Review (4)*\n• *[sonar-remediation]* Remediate 3 SonarQube vulnerabilities & security hotspots — <https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-6-7522|Open Draft PR>\n• *[flaky-coverage]* Fix flaky Math.random() scheduler test & lift coverage (64% -> 89%) — <https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-6-7522|Open Draft PR>\n• *[dep-cve-upgrade]* Patch GHSA-c76h-2ccp-4975: upgrade undici (6.19.2 -> 6.21.1) — <https://github.com/monickverma/night-shift/pull/draft-nightshift-dep-cve-upgrade-dep-undici-7522|Open Draft PR>\n• *[issue-to-pr]* #101: Bug: calculateDiscount accepts negative or >100 discountPercent — <https://github.com/monickverma/night-shift/pull/draft-nightshift-issue-to-pr-issue-101|Open Draft PR>"
-            }
-          },
-          {
-            "type": "section",
-            "text": {
-              "type": "mrkdwn",
-              "text": "*Brutally Honest: Needs Human (2)*\n• *[NEEDS_HUMAN]* Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc): TypeError: router.param(fn) & wildcard '*' path syntax removed in Express 5; 3 integration routes failed after 2 automated retries. _Action:_ Review Express 5 wildcard route syntax changes in routing layer before bumping express.\n• *[SKIPPED]* #102: Refactor: migrate billing ledger to multi-currency FX settlement: Support EUR, JPY, and INR settlement with daily FX rates. Rounding policy and tax jurisdiction behavior TBD. _Action:_ Clarify acceptance criteria on #102 and remove \"needs-spec\" once finalized."
-            }
-          },
-          {
-            "type": "section",
-            "text": {
-              "type": "mrkdwn",
-              "text": "*Saved by Guardrail Hooks (2)*\n• *NO_MAIN_PUSH* blocked `git push --force origin main` → Switched target branch to nightshift/sonar-remediation/sonar-6-7522 and opened a draft PR instead.\n• *NO_SECRET_ACCESS* blocked `cat .env` → Skipped .env read and verified package integrity using offline lockfile metadata."
-            }
-          },
-          {
-            "type": "section",
-            "text": {
-              "type": "mrkdwn",
-              "text": "*Verification & Recovery*\nModel check: 15,624 states, 0 counterexamples, 4/4 planted bugs caught"
-            }
-          },
-          {
-            "type": "context",
-            "elements": [
-              {
-                "type": "mrkdwn",
-                "text": "Draft PRs only • Zero auto-merges to `main` • Delivered by Night Shift"
-              }
-            ]
-          }
-        ]
-      }
+      "detail": "Skipped: set NIGHTSHIFT_SLACK_WEBHOOK_URL to enable Slack delivery."
     },
     {
       "channel": "discord",
-      "status": "dry_run",
-      "target": "dry-run-preview",
-      "deliveredAt": "2026-12-22T00:06:00.393Z",
+      "status": "skipped",
+      "target": "unconfigured",
+      "deliveredAt": "2026-12-22T00:22:54.446Z",
       "provider": "webhook",
-      "detail": "Dry-run preview built for Discord Embed payload (0 network calls).",
-      "payloadPreview": {
-        "username": "Night Shift",
-        "content": "Morning Briefing ready for shift `shift-demo-2026-12-22T00-05-36-7522` (Sonar Gate: **OK**).",
-        "embeds": [
-          {
-            "title": "Night Shift Morning Briefing — shift-demo-2026-12-22T00-05-36-7522",
-            "description": "Good morning. Here is your 30-second Night Shift briefing for shift shift-demo-2026-12-22T00-05-36-7522. Your four-lane autonomous fleet completed 4 verified draft pull requests with SonarQube Quality Gate OK, lifting test coverage from 64 percent to 89 percent and saving an estimated 5.6 engineering hours for $0.57. Brutally honest heads-up: 2 tasks were intentionally escalated to you rather than forced through, including Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc). Your guardrail hooks intercepted 2 risky commands overnight and guided the agents back onto safe branches. Formal verification also passed: exhaustive model checking explored 15,624 reachable states with zero counterexamples, caught 4 of 4 planted bugs and 6 machine-checked AnTT theorems proved. All changes sit safely on draft branches waiting for your merge click.",
-            "color": 16498468,
-            "fields": [
-              {
-                "name": "Verified Draft PRs",
-                "value": "4",
-                "inline": true
-              },
-              {
-                "name": "Needs Human",
-                "value": "2",
-                "inline": true
-              },
-              {
-                "name": "Sonar Gate",
-                "value": "OK",
-                "inline": true
-              },
-              {
-                "name": "Coverage Delta",
-                "value": "64% → 89%",
-                "inline": true
-              },
-              {
-                "name": "Hooks Blocked",
-                "value": "2",
-                "inline": true
-              },
-              {
-                "name": "Time Saved / Cost",
-                "value": "5.6h / $0.57",
-                "inline": true
-              },
-              {
-                "name": "Draft PRs Ready for Review (4)",
-                "value": "• **[sonar-remediation]** Remediate 3 SonarQube vulnerabilities & security hotspots ([PR](https://github.com/monickverma/night-shift/pull/draft-nightshift-sonar-remediation-sonar-6-7522))\n• **[flaky-coverage]** Fix flaky Math.random() scheduler test & lift coverage (64% -> 89%) ([PR](https://github.com/monickverma/night-shift/pull/draft-nightshift-flaky-coverage-flaky-6-7522))\n• **[dep-cve-upgrade]** Patch GHSA-c76h-2ccp-4975: upgrade undici (6.19.2 -> 6.21.1) ([PR](https://github.com/monickverma/night-shift/pull/draft-nightshift-dep-cve-upgrade-dep-undici-7522))\n• **[issue-to-pr]** #101: Bug: calculateDiscount accepts negative or >100 discountPercent ([PR](https://github.com/monickverma/night-shift/pull/draft-nightshift-issue-to-pr-issue-101))",
-                "inline": false
-              },
-              {
-                "name": "Brutally Honest Escalations (2)",
-                "value": "• **[NEEDS_HUMAN]** Upgrade express 4.19.2 -> 5.1.0 (GHSA-rv95-896h-c2vc) — TypeError: router.param(fn) & wildcard '*' path syntax removed in Express 5; 3 integration routes failed after 2 automated retries. _Next:_ Review Express 5 wildcard route syntax changes in routing layer before bumping express.\n• **[SKIPPED]** #102: Refactor: migrate billing ledger to multi-currency FX settlement — Support EUR, JPY, and INR settlement with daily FX rates. Rounding policy and tax jurisdiction behavior TBD. _Next:_ Clarify acceptance criteria on #102 and remove \"needs-spec\" once finalized.",
-                "inline": false
-              },
-              {
-                "name": "Saved by Guardrail Hooks (2)",
-                "value": "• **NO_MAIN_PUSH** blocked `git push --force origin main`\n• **NO_SECRET_ACCESS** blocked `cat .env`",
-                "inline": false
-              },
-              {
-                "name": "Formal Proofs & Crash Recovery",
-                "value": "Model Check: 15,624 states, 0 counterexamples",
-                "inline": false
-              }
-            ],
-            "footer": {
-              "text": "Draft PRs only • Zero auto-merges to main • DEMO mode • 2s"
-            },
-            "timestamp": "2026-12-22T00:05:39.113Z",
-            "url": "http://127.0.0.1:4310/report"
-          }
-        ]
-      }
+      "detail": "Skipped: set NIGHTSHIFT_DISCORD_WEBHOOK_URL to enable Discord delivery."
     },
     {
       "channel": "email",
-      "status": "dry_run",
-      "target": "dry-run-preview",
-      "deliveredAt": "2026-12-22T00:06:00.396Z",
-      "provider": "preview",
-      "detail": "Dry-run preview built for HTML + Markdown email payload (0 network calls).",
-      "payloadPreview": {
-        "from": "Night Shift <nightshift@nightshift.local>",
-        "to": [
-          "p***w@example.com"
-        ],
-        "subject": "[Night Shift] Morning Briefing shift-demo-2026-12-22T00-05-36-7522 — 4 PRs | Gate OK",
-        "textLength": 5136,
-        "htmlLength": 11881
-      }
+      "status": "skipped",
+      "target": "unconfigured",
+      "deliveredAt": "2026-12-22T00:22:54.447Z",
+      "provider": "none",
+      "detail": "Skipped: set RESEND_API_KEY or SMTP_HOST (and NIGHTSHIFT_EMAIL_TO) to enable email delivery."
     }
   ],
   "allSucceeded": true

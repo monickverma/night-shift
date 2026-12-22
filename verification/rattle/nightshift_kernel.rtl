@@ -178,6 +178,30 @@ pub fn crash_recovery_lane_runs(
     }
 }
 
+/// Parallel out-of-order extension of Theorem 4: given an arbitrary completion boolean
+/// `completed_on_disk` for any lane `lane_idx < total_lanes` in a parallel superstep
+/// (e.g., partial-superstep checkpoint where `{sonar, deps}` finished before `{flaky, issues}`),
+/// every lane executes exactly once across pre-crash + resume.
+#[total]
+pub fn parallel_crash_recovery_lane_runs(
+    total_lanes: u64,
+    lane_idx: u64,
+    completed_on_disk: bool,
+) -> LaneExecutionPlan
+    requires valid_lane { lane_idx < total_lanes }
+    ensures exact_once { result.total_runs ≡ 1 }
+    ensures no_duplicate_work { completed_on_disk ≡ true → result.resume_runs ≡ 0 }
+    ensures no_skipped_work { completed_on_disk ≡ false → result.pre_crash_runs ≡ 0 × result.resume_runs ≡ 1 }
+{
+    let pre_crash_runs: u64 = if completed_on_disk { 1 } else { 0 };
+    let resume_runs: u64 = if completed_on_disk { 0 } else { 1 };
+    LaneExecutionPlan {
+        pre_crash_runs,
+        resume_runs,
+        total_runs: pre_crash_runs + resume_runs,
+    }
+}
+
 #[derive(Copy, Clone, Drop)]
 pub enum QualityGate {
     Ok,

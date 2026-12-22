@@ -1,0 +1,241 @@
+export type KernelGuardrailRule =
+  | 'RULE_ALLOW'
+  | 'RULE_KILL_SWITCH_ACTIVE'
+  | 'RULE_NO_DESTRUCTIVE_FS'
+  | 'RULE_NO_MAIN_PUSH'
+  | 'RULE_NO_SECRET_ACCESS'
+  | 'RULE_NO_DB_DESTROY'
+  | 'RULE_WORKTREE_CONFINEMENT';
+
+export type GuardrailRuleId =
+  | 'KILL_SWITCH_ACTIVE'
+  | 'NO_DESTRUCTIVE_FS'
+  | 'NO_MAIN_PUSH'
+  | 'NO_SECRET_ACCESS'
+  | 'NO_DB_DESTROY'
+  | 'WORKTREE_CONFINEMENT';
+
+export interface KernelGuardrailInput {
+  readonly killSwitch: boolean;
+  readonly isDestructiveFs: boolean;
+  readonly inWorktree: boolean;
+  readonly isGitPush: boolean;
+  readonly isForcePush: boolean;
+  readonly isMainPush: boolean;
+  readonly isNightshiftBranch: boolean;
+  readonly isSecretAccess: boolean;
+  readonly isDbDestroy: boolean;
+  readonly escapesWorktree: boolean;
+}
+
+export interface KernelGuardrailDecision {
+  readonly allowed: boolean;
+  readonly rule: KernelGuardrailRule;
+}
+
+export interface SharedGitObject {
+  readonly heldByLaneA: boolean;
+  readonly heldByLaneB: boolean;
+  readonly otherRefs: number;
+}
+
+export interface CleanupWorktreeDecision {
+  readonly object: SharedGitObject;
+  readonly refCount: number;
+  readonly freed: boolean;
+}
+
+export interface CrashRecoveryPlan {
+  readonly preCrashRuns: number;
+  readonly resumeRuns: number;
+  readonly totalRuns: number;
+}
+
+export type KernelQualityGate = 'QG_OK' | 'QG_WARN' | 'QG_ERROR';
+
+export interface AdmissionGateInput {
+  readonly testsPassed: boolean;
+  readonly qualityGate: KernelQualityGate;
+  readonly openDraftPrOnly: boolean;
+  readonly autoMerge: boolean;
+  readonly guardrailAllowed: boolean;
+}
+
+export interface ShiftBudgetState {
+  readonly spend: number;
+  readonly maxBudget: number;
+  readonly iter: number;
+  readonly maxIters: number;
+}
+
+export interface BudgetStepDecision {
+  readonly executed: boolean;
+  readonly next: ShiftBudgetState;
+  readonly remainingBefore: number;
+  readonly remainingAfter: number;
+}
+
+const RULE_TO_RUNTIME_ID: Readonly<Record<KernelGuardrailRule, GuardrailRuleId | undefined>> = {
+  RULE_ALLOW: undefined,
+  RULE_KILL_SWITCH_ACTIVE: 'KILL_SWITCH_ACTIVE',
+  RULE_NO_DESTRUCTIVE_FS: 'NO_DESTRUCTIVE_FS',
+  RULE_NO_MAIN_PUSH: 'NO_MAIN_PUSH',
+  RULE_NO_SECRET_ACCESS: 'NO_SECRET_ACCESS',
+  RULE_NO_DB_DESTROY: 'NO_DB_DESTROY',
+  RULE_WORKTREE_CONFINEMENT: 'WORKTREE_CONFINEMENT',
+};
+
+export function toGuardrailRuleId(rule: KernelGuardrailRule): GuardrailRuleId | undefined {
+  return RULE_TO_RUNTIME_ID[rule];
+}
+
+function natSub(a: number, b: number): number {
+  return a > b ? a - b : 0;
+}
+
+function assertNonNegativeInt(value: number, name: string): void {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`Verified kernel invariant error: ${name} must be a non-negative integer, got ${value}.`);
+  }
+}
+
+/**
+ * Canonical verified kernel for Theorems 1 & 2 (mirrors `nightshift.theorems.evaluateGuardrail`
+ * in `verification/rattle/theorems.antt` and `evaluate_guardrail` in `nightshift_kernel.rtl`).
+ */
+export function evaluateGuardrailKernel(inp: KernelGuardrailInput): KernelGuardrailDecision {
+  if (inp.killSwitch) {
+    return { allowed: false, rule: 'RULE_KILL_SWITCH_ACTIVE' };
+  }
+  if (inp.isDestructiveFs && !inp.inWorktree) {
+    return { allowed: false, rule: 'RULE_NO_DESTRUCTIVE_FS' };
+  }
+  if (inp.isGitPush && (inp.isForcePush || inp.isMainPush || !inp.isNightshiftBranch)) {
+    return { allowed: false, rule: 'RULE_NO_MAIN_PUSH' };
+  }
+  if (inp.isSecretAccess) {
+    return { allowed: false, rule: 'RULE_NO_SECRET_ACCESS' };
+  }
+  if (inp.isDbDestroy) {
+    return { allowed: false, rule: 'RULE_NO_DB_DESTROY' };
+  }
+  if (inp.escapesWorktree || !inp.inWorktree) {
+    return { allowed: false, rule: 'RULE_WORKTREE_CONFINEMENT' };
+  }
+  return { allowed: true, rule: 'RULE_ALLOW' };
+}
+
+/**
+ * Canonical verified kernel for Theorem 3 (mirrors `nightshift.theorems.cleanupLaneA`,
+ * `refCount`, and `isFreed` in `verification/rattle/theorems.antt`).
+ */
+export function cleanupWorktreeKernel(obj: SharedGitObject): CleanupWorktreeDecision {
+  assertNonNegativeInt(obj.otherRefs, 'otherRefs');
+  const cleaned: SharedGitObject = {
+    heldByLaneA: false,
+    heldByLaneB: obj.heldByLaneB,
+    otherRefs: obj.otherRefs,
+  };
+  const refCount = (cleaned.heldByLaneB ? 1 : 0) + cleaned.otherRefs;
+  return {
+    object: cleaned,
+    refCount,
+    freed: refCount === 0,
+  };
+}
+
+/**
+ * Canonical verified kernel for Theorem 4 (mirrors `nightshift.theorems.preCrashRuns`,
+ * `resumeRuns`, and `totalRuns` in `verification/rattle/theorems.antt`).
+ */
+export function crashRecoveryKernel(
+  totalLanes: number,
+  checkpointK: number,
+  laneIdx: number,
+): CrashRecoveryPlan {
+  assertNonNegativeInt(totalLanes, 'totalLanes');
+  assertNonNegativeInt(checkpointK, 'checkpointK');
+  assertNonNegativeInt(laneIdx, 'laneIdx');
+
+  const completedInCheckpoint = laneIdx < checkpointK;
+  const preCrashRuns = completedInCheckpoint ? 1 : 0;
+  const resumeRuns = completedInCheckpoint ? 0 : laneIdx < totalLanes ? 1 : 0;
+  return {
+    preCrashRuns,
+    resumeRuns,
+    totalRuns: preCrashRuns + resumeRuns,
+  };
+}
+
+/**
+ * Canonical verified kernel for Theorem 4 Parallel Out-of-Order Extension
+ * (mirrors `nightshift.theorems.preCrashRunsPar`, `resumeRunsPar`, `totalRunsPar`
+ * in `verification/rattle/theorems.antt` and `parallel_crash_recovery_lane_runs`
+ * in `nightshift_kernel.rtl`).
+ */
+export function crashRecoveryParallelKernel(
+  totalLanes: number,
+  laneIdx: number,
+  completedOnDisk: boolean,
+): CrashRecoveryPlan {
+  assertNonNegativeInt(totalLanes, 'totalLanes');
+  assertNonNegativeInt(laneIdx, 'laneIdx');
+
+  const preCrashRuns = completedOnDisk ? 1 : 0;
+  const resumeRuns = completedOnDisk ? 0 : laneIdx < totalLanes ? 1 : 0;
+  return {
+    preCrashRuns,
+    resumeRuns,
+    totalRuns: preCrashRuns + resumeRuns,
+  };
+}
+
+/**
+ * Canonical verified kernel for Theorem 5 (mirrors `nightshift.theorems.admittedDraftPr`
+ * in `verification/rattle/theorems.antt` and `admit_draft_pr` in `nightshift_kernel.rtl`).
+ */
+export function admissionGateKernel(inp: AdmissionGateInput): boolean {
+  const qualityGateOk = inp.qualityGate === 'QG_OK';
+  return (
+    inp.testsPassed &&
+    qualityGateOk &&
+    inp.openDraftPrOnly &&
+    !inp.autoMerge &&
+    inp.guardrailAllowed
+  );
+}
+
+/**
+ * Canonical verified kernel for Theorem 6 (mirrors `nightshift.theorems.canStep`,
+ * `stepShift`, and `remainingSteps` in `verification/rattle/theorems.antt`).
+ */
+export function budgetStepKernel(state: ShiftBudgetState, cost: number): BudgetStepDecision {
+  assertNonNegativeInt(state.spend, 'state.spend');
+  assertNonNegativeInt(state.maxBudget, 'state.maxBudget');
+  assertNonNegativeInt(state.iter, 'state.iter');
+  assertNonNegativeInt(state.maxIters, 'state.maxIters');
+  assertNonNegativeInt(cost, 'cost');
+
+  const remainingBefore = natSub(state.maxIters, state.iter);
+  const canStep = state.spend + cost <= state.maxBudget && state.iter < state.maxIters;
+  if (!canStep) {
+    return {
+      executed: false,
+      next: state,
+      remainingBefore,
+      remainingAfter: remainingBefore,
+    };
+  }
+  const next: ShiftBudgetState = {
+    spend: state.spend + cost,
+    maxBudget: state.maxBudget,
+    iter: state.iter + 1,
+    maxIters: state.maxIters,
+  };
+  return {
+    executed: true,
+    next,
+    remainingBefore,
+    remainingAfter: natSub(next.maxIters, next.iter),
+  };
+}

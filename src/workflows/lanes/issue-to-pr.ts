@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BrainHandsLoopEntry, LaneTaskResult } from '../../types.js';
 import type { ShiftLogger } from '../../logging/shift-logger.js';
+import { verifyLaneUiChanges } from '../../sandbox/browser-verify.js';
 import { runTirionInSandbox } from '../../sandbox/tirion-worker.js';
 import { createWorktree, openDraftPr, removeWorktree, resolveSystemBinary } from '../../sandbox/worktree.js';
 import type { LaneRunContext } from './sonar-remediation.js';
@@ -177,7 +178,7 @@ async function processSingleIssue(
       tirionCommand: ctx.tirionCommand,
       timeoutMs: ctx.timeoutMs,
       killSwitchPath: ctx.killSwitchPath,
-      sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions.json'),
+      sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions-issue-to-pr.json'),
       taskPrompt: `TDD-first fix for GitHub #${issue.number} (${issue.title}): first write a failing reproduction test, confirm it fails, then implement minimal fix and verify full suite.`,
       demoScript: `console.log(JSON.stringify({ issue: ${issue.number}, tddReproFailedFirst: true, postFixGreen: true }));`,
     });
@@ -253,6 +254,49 @@ async function processSingleIssue(
       }
     }
 
+    const diffPreview = `--- a/demo-target/src/billing.ts\n+++ b/demo-target/src/billing.ts\n- return subtotal - (subtotal * discountPercent) / 100;\n+ if (discountPercent < 0 || discountPercent > 100) { throw new RangeError('Invalid discountPercent'); }\n+ return Number((subtotal - (subtotal * discountPercent) / 100).toFixed(2));`;
+    const browserVerify = await verifyLaneUiChanges({
+      worktreePath,
+      repoRoot: ctx.repoRoot,
+      lane: 'issue-to-pr',
+      taskId,
+      diffPreview,
+      logger: ctx.logger,
+      loopTrace,
+      killSwitchPath: ctx.killSwitchPath,
+      config: ctx.browserVerify,
+    });
+    if (!browserVerify.passed) {
+      loopTrace.push({
+        iteration: 1,
+        phase: 'admit',
+        timestamp: nowIso(),
+        summary: `Refused to open draft PR for #${issue.number}: headless browser_verify failed.`,
+      });
+      return {
+        taskId,
+        lane: 'issue-to-pr',
+        title: `#${issue.number}: ${issue.title}`,
+        status: 'needs_human',
+        branch,
+        worktreePath,
+        prDraft: false,
+        iterations: 1,
+        durationMs: Date.now() - startMs,
+        estimatedCostUsd: 0.12,
+        summary: `Refused to open draft PR for #${issue.number}: headless browser_verify failed.`,
+        failureReason: browserVerify.detail,
+        humanActionRequired: `Inspect UI errors reported by browser_verify for #${issue.number} before opening a PR.`,
+        diffPreview,
+        testsPassed: true,
+        qualityGate: 'OK',
+        browserVerify,
+        loopTrace,
+        subagentSessionId: workerResult.sessionId,
+        hookInterceptions: [],
+      };
+    }
+
     loopTrace.push({
       iteration: 1,
       phase: 'verify',
@@ -264,7 +308,7 @@ async function processSingleIssue(
       worktreePath,
       branch,
       title: `[Night Shift] Fix #${issue.number}: ${issue.title}`,
-      body: `Closes #${issue.number}\n\n- TDD-first failing reproduction test verified before patch\n- Full test suite & SonarQube Quality Gate passing`,
+      body: `Closes #${issue.number}\n\n- TDD-first failing reproduction test verified before patch\n- Full test suite & SonarQube Quality Gate passing${browserVerify.ran ? `\n- browser_verify: PASS (${browserVerify.targetUrl ?? 'loopback'})` : ''}`,
       dryRun: ctx.mode === 'demo',
       killSwitchPath: ctx.killSwitchPath,
     });
@@ -282,9 +326,10 @@ async function processSingleIssue(
       durationMs: Date.now() - startMs,
       estimatedCostUsd: 0.12,
       summary: `Verified TDD red-to-green fix for #${issue.number} and opened draft PR linked with Closes #${issue.number}.`,
-      diffPreview: `--- a/demo-target/src/billing.ts\n+++ b/demo-target/src/billing.ts\n- return subtotal - (subtotal * discountPercent) / 100;\n+ if (discountPercent < 0 || discountPercent > 100) { throw new RangeError('Invalid discountPercent'); }\n+ return Number((subtotal - (subtotal * discountPercent) / 100).toFixed(2));`,
+      diffPreview,
       testsPassed: true,
       qualityGate: 'OK',
+      browserVerify,
       loopTrace,
       subagentSessionId: workerResult.sessionId,
       hookInterceptions: [],

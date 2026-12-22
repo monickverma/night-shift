@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   CommandSubagentRunner,
@@ -11,7 +12,12 @@ import {
   type SubagentSessionRecord,
   type SubagentSessionReplay,
 } from '@future-agi/omega-core';
-import { evaluateGuardrailHook } from '../hooks/guardrails.js';
+import { evaluateGuardrailHook, resolveKillSwitchPath } from '../hooks/guardrails.js';
+import {
+  createTirionHooksConfig,
+  readHookAuditEntries,
+} from '../hooks/tirion-hook-bridge.js';
+import type { HookInterception } from '../types.js';
 
 export interface TirionWorkerOptions {
   readonly worktreePath: string;
@@ -26,6 +32,9 @@ export interface TirionWorkerOptions {
   readonly allowlistEnvs?: readonly string[];
   readonly demoScript?: string;
   readonly killSwitchPath?: string;
+  readonly hookAuditPath?: string;
+  readonly logPath?: string;
+  readonly permissionMode?: 'auto-approve-ask' | 'allow-and-record' | 'fail-on-ask';
 }
 
 export interface TirionWorkerResult {
@@ -37,6 +46,8 @@ export interface TirionWorkerResult {
   readonly exitCode: number;
   readonly replay: SubagentSessionReplay;
   readonly strippedEnvKeys: readonly string[];
+  readonly hookInterceptions: readonly HookInterception[];
+  readonly hookBridgeActive: boolean;
 }
 
 const DEFAULT_ALLOWLIST = [
@@ -52,6 +63,188 @@ const DEFAULT_ALLOWLIST = [
   'HOMEPATH',
   'SYSTEMROOT',
 ];
+
+const SHIM_TOOLS = ['git', 'rm', 'cat'] as const;
+
+function toPosixPath(value: string): string {
+  return value.replaceAll('\\', '/');
+}
+
+function findFirstExisting(candidates: readonly string[]): string {
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+function resolveRealToolPaths(): Record<(typeof SHIM_TOOLS)[number], string> {
+  if (process.platform === 'win32') {
+    return {
+      git: findFirstExisting([
+        'C:\\Program Files\\Git\\cmd\\git.exe',
+        'C:\\Program Files\\Git\\bin\\git.exe',
+      ]),
+      rm: findFirstExisting(['C:\\Program Files\\Git\\usr\\bin\\rm.exe']),
+      cat: findFirstExisting(['C:\\Program Files\\Git\\usr\\bin\\cat.exe']),
+    };
+  }
+  return {
+    git: findFirstExisting(['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git']),
+    rm: findFirstExisting(['/bin/rm', '/usr/bin/rm']),
+    cat: findFirstExisting(['/bin/cat', '/usr/bin/cat']),
+  };
+}
+
+function resolveHookBridgeEntry(repoRoot: string): {
+  readonly scriptArgs: readonly string[];
+  readonly cmdLine: string;
+} {
+  const distEntry = path.join(repoRoot, 'dist', 'hooks', 'tirion-hook-bridge.js');
+  if (fs.existsSync(distEntry)) {
+    const posixDist = toPosixPath(distEntry);
+    return {
+      scriptArgs: [distEntry],
+      cmdLine: `"${toPosixPath(process.execPath)}" "${posixDist}"`,
+    };
+  }
+  const tsxCli = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const srcEntry = path.join(repoRoot, 'src', 'hooks', 'tirion-hook-bridge.ts');
+  return {
+    scriptArgs: [tsxCli, srcEntry],
+    cmdLine: `"${toPosixPath(process.execPath)}" "${toPosixPath(tsxCli)}" "${toPosixPath(srcEntry)}"`,
+  };
+}
+
+function buildPosixShimScript(tool: (typeof SHIM_TOOLS)[number], scriptArgs: readonly string[]): string {
+  const quotedNode = `"${toPosixPath(process.execPath)}"`;
+  const quotedArgs = scriptArgs.map((arg) => `"${toPosixPath(arg)}"`).join(' ');
+  const realVar = `$NIGHTSHIFT_REAL_${tool.toUpperCase()}_SH`;
+  return [
+    '#!/bin/sh',
+    `${quotedNode} ${quotedArgs} --shim ${tool} -- "$@" || exit 2`,
+    `if [ -z "${realVar}" ] || [ ! -x "${realVar}" ]; then`,
+    `  echo "[NIGHTSHIFT SHIM] Underlying binary for ${tool} not available." >&2`,
+    '  exit 127',
+    'fi',
+    `exec "${realVar}" "$@"`,
+    '',
+  ].join('\n');
+}
+
+function buildCmdShimScript(tool: (typeof SHIM_TOOLS)[number], scriptArgs: readonly string[]): string {
+  const quotedNode = `"${process.execPath}"`;
+  const quotedArgs = scriptArgs.map((arg) => `"${arg}"`).join(' ');
+  const realVar = `%NIGHTSHIFT_REAL_${tool.toUpperCase()}%`;
+  return [
+    '@echo off',
+    `${quotedNode} ${quotedArgs} --shim ${tool} -- %*`,
+    'if errorlevel 1 exit /b 2',
+    `if "${realVar}"=="" (`,
+    `  echo [NIGHTSHIFT SHIM] Underlying binary for ${tool} not available. 1>&2`,
+    '  exit /b 127',
+    ')',
+    `"${realVar}" %*`,
+    'exit /b %ERRORLEVEL%',
+    '',
+  ].join('\r\n');
+}
+
+interface SandboxedHookRuntime {
+  readonly tempDir: string;
+  readonly shimDir: string;
+  readonly hooksConfigPath: string;
+  readonly auditPath: string;
+  readonly ownsAuditPath: boolean;
+  readonly envOverrides: Record<string, string>;
+}
+
+function buildMinimalSafePath(shimDir: string): string {
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const nodeDir = path.dirname(process.execPath);
+  const dirs =
+    process.platform === 'win32'
+      ? [
+          shimDir,
+          nodeDir,
+          path.join(process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32'),
+          'C:\\Program Files\\Git\\cmd',
+          'C:\\Program Files\\Git\\usr\\bin',
+        ]
+      : [shimDir, nodeDir, '/usr/local/bin', '/usr/bin', '/bin'];
+  return dirs.filter((d) => d.length > 0 && fs.existsSync(d)).join(sep);
+}
+
+function prepareSandboxedHookRuntime(options: {
+  readonly worktreePath: string;
+  readonly killSwitchPath?: string;
+  readonly hookAuditPath?: string;
+  readonly logPath?: string;
+  readonly lane: string;
+  readonly taskId: string;
+}): SandboxedHookRuntime {
+  const repoRoot = process.cwd();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-tirion-hooks-'));
+  const shimDir = path.join(tempDir, 'bin');
+  fs.mkdirSync(shimDir, { recursive: true });
+
+  const { scriptArgs, cmdLine } = resolveHookBridgeEntry(repoRoot);
+  const realTools = resolveRealToolPaths();
+
+  for (const tool of SHIM_TOOLS) {
+    const posixPath = path.join(shimDir, tool);
+    fs.writeFileSync(posixPath, buildPosixShimScript(tool, scriptArgs), { encoding: 'utf8', mode: 0o755 });
+    if (process.platform === 'win32') {
+      fs.writeFileSync(
+        path.join(shimDir, `${tool}.cmd`),
+        buildCmdShimScript(tool, scriptArgs),
+        'utf8',
+      );
+    }
+  }
+
+  const hooksConfig = createTirionHooksConfig({ command: cmdLine, timeoutSec: 10 });
+  const hooksConfigPath = path.join(tempDir, 'hooks.json');
+  fs.writeFileSync(hooksConfigPath, JSON.stringify(hooksConfig, null, 2), 'utf8');
+
+  const ownsAuditPath = !options.hookAuditPath;
+  const auditPath = path.resolve(
+    options.hookAuditPath ?? path.join(tempDir, 'hook-audit.jsonl'),
+  );
+
+  const envOverrides: Record<string, string> = {
+    PATH: buildMinimalSafePath(shimDir),
+    NIGHTSHIFT_WORKTREE_ROOT: options.worktreePath,
+    NIGHTSHIFT_KILL_SWITCH_PATH: resolveKillSwitchPath(options.killSwitchPath),
+    NIGHTSHIFT_HOOK_AUDIT_PATH: auditPath,
+    NIGHTSHIFT_LANE: options.lane,
+    NIGHTSHIFT_TASK_ID: options.taskId,
+    NIGHTSHIFT_REAL_GIT: realTools.git,
+    NIGHTSHIFT_REAL_GIT_SH: toPosixPath(realTools.git),
+    NIGHTSHIFT_REAL_RM: realTools.rm,
+    NIGHTSHIFT_REAL_RM_SH: toPosixPath(realTools.rm),
+    NIGHTSHIFT_REAL_CAT: realTools.cat,
+    NIGHTSHIFT_REAL_CAT_SH: toPosixPath(realTools.cat),
+  };
+
+  if (options.logPath) {
+    envOverrides.NIGHTSHIFT_LOG_PATH = path.resolve(options.logPath);
+  }
+  if (process.platform === 'win32') {
+    envOverrides.COMSPEC = process.env.COMSPEC ?? path.join(process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'cmd.exe');
+    envOverrides.PATHEXT = process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD';
+  }
+
+  return {
+    tempDir,
+    shimDir,
+    hooksConfigPath,
+    auditPath,
+    ownsAuditPath,
+    envOverrides,
+  };
+}
 
 export function resolveTirionExecutable(configuredCommand: string): string {
   if (process.platform === 'win32' && configuredCommand === 'tirion' && process.env.LOCALAPPDATA) {
@@ -86,6 +279,24 @@ export function buildSanitizedEnv(
   return { env: safeEnv, strippedKeys };
 }
 
+export function buildTirionLiveArgs(options: {
+  readonly hooksConfigPath: string;
+  readonly taskPrompt: string;
+  readonly permissionMode?: 'auto-approve-ask' | 'allow-and-record' | 'fail-on-ask';
+}): string[] {
+  return [
+    '--hooks-config',
+    options.hooksConfigPath,
+    '--prompt',
+    options.taskPrompt,
+    '--allow-network',
+    '--prompt-permission-mode',
+    options.permissionMode ?? 'allow-and-record',
+    '--format',
+    'text',
+  ];
+}
+
 export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<TirionWorkerResult> {
   const worktreePath = path.resolve(options.worktreePath);
   const mode = options.mode ?? 'live';
@@ -102,10 +313,22 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
     throw new Error(`Guardrail refused Tirion task (${guard.ruleId}): ${guard.reason} ${guard.suggestion ?? ''}`);
   }
 
-  const { env: safeEnv, strippedKeys } = buildSanitizedEnv(
+  const { env: baseEnv, strippedKeys } = buildSanitizedEnv(
     options.allowlistEnvs ?? DEFAULT_ALLOWLIST,
     options.stripParentSecrets ?? true,
   );
+  const hookRuntime = prepareSandboxedHookRuntime({
+    worktreePath,
+    killSwitchPath: options.killSwitchPath,
+    hookAuditPath: options.hookAuditPath,
+    logPath: options.logPath,
+    lane: options.lane,
+    taskId: options.taskId,
+  });
+  const safeEnv: Record<string, string> = {
+    ...baseEnv,
+    ...hookRuntime.envOverrides,
+  };
 
   const sandbox = new LocalSandbox({
     mode: 'local',
@@ -136,15 +359,11 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
           options.demoScript ??
             `console.log(JSON.stringify({ worker: "tirion-sandbox-demo", lane: ${JSON.stringify(options.lane)}, taskId: ${JSON.stringify(options.taskId)}, status: "patched" }));`,
         ]
-      : [
-          '--prompt',
-          options.taskPrompt,
-          '--allow-network',
-          '--prompt-permission-mode',
-          'auto-approve-ask',
-          '--format',
-          'text',
-        ];
+      : buildTirionLiveArgs({
+          hooksConfigPath: hookRuntime.hooksConfigPath,
+          taskPrompt: options.taskPrompt,
+          permissionMode: options.permissionMode,
+        });
 
   const profile = createShellSubagentProfile({
     id: `tirion-${options.lane}-${options.taskId}`,
@@ -160,9 +379,11 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
       lane: options.lane,
       taskId: options.taskId,
       mode,
+      hookBridgeActive: true,
     },
   });
 
+  let hookInterceptions: HookInterception[] = [];
   try {
     const started = await supervisor.start({
       task: options.taskPrompt,
@@ -170,10 +391,11 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
       sandbox,
       cwd: worktreePath,
       timeoutMs,
-      metadata: { lane: options.lane, taskId: options.taskId, mode },
+      metadata: { lane: options.lane, taskId: options.taskId, mode, hookBridgeActive: true },
     });
     const completed = await supervisor.wait(started.id);
     const replay = createSubagentSessionReplay(completed);
+    hookInterceptions = readHookAuditEntries(hookRuntime.auditPath);
 
     return {
       sessionId: completed.id,
@@ -184,9 +406,12 @@ export async function runTirionInSandbox(options: TirionWorkerOptions): Promise<
       exitCode: completed.result?.exitCode ?? (completed.status === 'succeeded' ? 0 : 1),
       replay,
       strippedEnvKeys: strippedKeys,
+      hookInterceptions,
+      hookBridgeActive: true,
     };
   } finally {
     supervisor.dispose();
     await sandbox.dispose();
+    fs.rmSync(hookRuntime.tempDir, { recursive: true, force: true });
   }
 }

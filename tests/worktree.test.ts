@@ -113,4 +113,26 @@ describe('worktree manager', () => {
       setKillSwitch(false, 'cleanup', ksPath);
     }
   }, 20_000);
+
+  it('supports concurrent Promise.all worktree creation and cleanup with atomic locks', async () => {
+    const specs = [
+      { lane: 'par-sonar', taskId: 't1' },
+      { lane: 'par-flaky', taskId: 't2' },
+      { lane: 'par-deps', taskId: 't3' },
+      { lane: 'par-issues', taskId: 't4' },
+    ];
+    const created = await Promise.all(specs.map((s) => Promise.resolve().then(() => createWorktree(s.lane, s.taskId))));
+    try {
+      const entries = listWorktreeEntries();
+      for (const wt of created) {
+        expect(fs.existsSync(wt.worktreePath)).toBe(true);
+        expect(entries.some((e) => path.resolve(e.path) === path.resolve(wt.worktreePath) && e.locked)).toBe(true);
+      }
+    } finally {
+      await Promise.all(specs.map((s) => Promise.resolve().then(() => removeWorktree(s.lane, s.taskId))));
+    }
+    for (const wt of created) {
+      expect(fs.existsSync(wt.worktreePath)).toBe(false);
+    }
+  }, 25_000);
 });

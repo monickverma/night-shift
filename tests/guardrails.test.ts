@@ -183,5 +183,13 @@ describe('guardrails', () => {
     });
     expect(symlinkEscape.allowed).toBe(false);
     expect(symlinkEscape.ruleId).toBe('WORKTREE_CONFINEMENT');
+
+    // Direct worktree path inside root with inWorktree omitted remains allowed
+    const insideExplicit = evaluateGuardrailHook('git status', {
+      worktreeRoot: wtRoot,
+      targetPath: 'src/index.ts',
+      killSwitchPath: tempKillSwitch,
+    });
+    expect(insideExplicit.allowed).toBe(true);
   });
 });

@@ -3,12 +3,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { setKillSwitch } from '../src/hooks/guardrails.js';
-import { buildSanitizedEnv, resolveTirionExecutable, runTirionInSandbox } from '../src/sandbox/tirion-worker.js';
+import {
+  buildSanitizedEnv,
+  buildTirionLiveArgs,
+  resolveTirionExecutable,
+  runTirionInSandbox,
+} from '../src/sandbox/tirion-worker.js';
 
 describe('tirion worker on Omega SubagentSupervisor + LocalSandbox', () => {
-  it('resolves tirion executable path cleanly', () => {
+  it('resolves tirion executable path cleanly and attaches --hooks-config in live args', () => {
     expect(resolveTirionExecutable('custom-cli')).toBe('custom-cli');
     expect(resolveTirionExecutable('tirion')).toBeTruthy();
+
+    const liveArgs = buildTirionLiveArgs({
+      hooksConfigPath: 'C:\\tmp\\hooks.json',
+      taskPrompt: 'Fix Sonar issue',
+    });
+    expect(liveArgs).toContain('--hooks-config');
+    expect(liveArgs).toContain('C:\\tmp\\hooks.json');
+    expect(liveArgs).toContain('allow-and-record');
   });
 
   it('strips non-allowlisted parent secrets from child environment', () => {
@@ -36,6 +49,8 @@ describe('tirion worker on Omega SubagentSupervisor + LocalSandbox', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('tirion-sandbox-demo');
     expect(result.replay.sessionId).toBe(result.sessionId);
+    expect(result.hookBridgeActive).toBe(true);
+    expect(result.hookInterceptions).toEqual([]);
     expect(fs.existsSync(storePath)).toBe(true);
   });
 

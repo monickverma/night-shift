@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { agent, createOmega, defineTeam, tool, type AgentWorkflow, type OmegaApp } from '@future-agi/omega-core';
@@ -50,6 +51,7 @@ export function createNightShiftTeam(options?: {
   );
   const memory = new InMemoryMemoryStore();
   const persistedEntries: PersistedLearningEntry[] = loadExistingLearnings(memoryFile);
+  let persistQueue: Promise<void> = Promise.resolve();
   const modelName = options?.model ?? 'echo';
 
   const scanSonarTool = tool({
@@ -138,27 +140,35 @@ export function createNightShiftTeam(options?: {
     team,
     memory,
     async recordShiftLearning(input) {
-      const record = createMemoryRecord({
-        scope: 'workspace',
-        workspaceId: 'night-shift',
-        kind: 'episodic',
-        content: `[${input.lane}/${input.taskId}] ${input.outcome}: ${input.summary}`,
-        importance: 0.75,
-        tags: ['night-shift', input.lane, input.outcome],
-      });
-      await memory.put(record);
-      persistedEntries.push({
-        id: record.id,
-        lane: input.lane,
-        taskId: input.taskId,
-        outcome: input.outcome,
-        summary: input.summary,
-        recordedAt: new Date().toISOString(),
-      });
-      fs.mkdirSync(path.dirname(memoryFile), { recursive: true });
-      const tmp = `${memoryFile}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ records: persistedEntries }, null, 2), 'utf8');
-      fs.renameSync(tmp, memoryFile);
+      const executeWrite = async (): Promise<void> => {
+        const record = createMemoryRecord({
+          scope: 'workspace',
+          workspaceId: 'night-shift',
+          kind: 'episodic',
+          content: `[${input.lane}/${input.taskId}] ${input.outcome}: ${input.summary}`,
+          importance: 0.75,
+          tags: ['night-shift', input.lane, input.outcome],
+        });
+        await memory.put(record);
+        persistedEntries.push({
+          id: record.id,
+          lane: input.lane,
+          taskId: input.taskId,
+          outcome: input.outcome,
+          summary: input.summary,
+          recordedAt: new Date().toISOString(),
+        });
+        fs.mkdirSync(path.dirname(memoryFile), { recursive: true });
+        const tmp = `${memoryFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify({ records: persistedEntries }, null, 2), 'utf8');
+        fs.renameSync(tmp, memoryFile);
+      };
+      const next = persistQueue.then(executeWrite, executeWrite);
+      persistQueue = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      await next;
     },
   };
 }

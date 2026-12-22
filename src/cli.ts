@@ -10,7 +10,8 @@ import {
   getDeliveryChannelStatus,
 } from './report/delivery.js';
 import { generateMorningBriefing } from './report/morning-briefing.js';
-import type { DeliveryBatchResult, DeliveryChannel, ShiftState } from './types.js';
+import type { DeliveryBatchResult, DeliveryChannel, ExecutionMode, ShiftState } from './types.js';
+import { verifyProofToRuntimeConformance } from './verification/conformance.js';
 import {
   runExhaustiveModelCheck,
   verifyPlantedBugDetection,
@@ -28,6 +29,23 @@ function getArgValue(args: readonly string[], flag: string): string | undefined 
     return undefined;
   }
   return args[idx + 1];
+}
+
+function parseExecutionModeFlag(args: readonly string[]): ExecutionMode | undefined {
+  const raw = getArgValue(args, '--execution-mode');
+  if (raw === 'parallel' || raw === 'sequential') {
+    return raw;
+  }
+  if (raw !== undefined) {
+    throw new Error(`Invalid --execution-mode "${raw}". Supported: parallel, sequential.`);
+  }
+  if (args.includes('--sequential')) {
+    return 'sequential';
+  }
+  if (args.includes('--parallel')) {
+    return 'parallel';
+  }
+  return undefined;
 }
 
 function parseChannelList(raw?: string): DeliveryChannel[] | undefined {
@@ -126,6 +144,7 @@ function runVerifyProofsCommand(): void {
   const modelReport = runExhaustiveModelCheck();
   const plantedReport = verifyPlantedBugDetection();
   const antt = verifyAnTTProofReceipt(process.cwd());
+  const conformance = verifyProofToRuntimeConformance(process.cwd());
   const invariantsPassed = modelReport.invariants.filter((inv) => inv.passed).length;
   const plantedCaught = plantedReport.results.filter((res) => res.caught).length;
 
@@ -164,6 +183,26 @@ function runVerifyProofsCommand(): void {
     console.log('  Anthropic Rattle + AnTT    : PENDING (verification/rattle/proof-receipt.json not yet present)');
   }
 
+  console.log(
+    `  Proof-to-Runtime Witness   : ${conformance.valid ? 'VERIFIED' : 'INVALID'} ` +
+      `(${conformance.counts.total.toLocaleString('en-US')} tuples, ` +
+      `mismatches=${conformance.mismatches}, ` +
+      `liveHookCheck=${conformance.runtimeHookCheck.checked}/${conformance.runtimeHookCheck.checked})`,
+  );
+  console.log(
+    `    - guardrail=${conformance.counts.guardrail} cleanup=${conformance.counts.cleanup} ` +
+      `crashSeq=${conformance.counts.crashRecovery} crashPar=${conformance.counts.crashRecoveryParallel} ` +
+      `admission=${conformance.counts.admission} budget=${conformance.counts.budget}`,
+  );
+  console.log(
+    `    - SHA-256 theorems=${conformance.bindings.theoremsSha256.slice(0, 12)}... ` +
+      `rtl=${conformance.bindings.kernelSpecSha256.slice(0, 12)}... ` +
+      `kernel=${conformance.bindings.verifiedKernelSha256.slice(0, 12)}...`,
+  );
+  if (!conformance.valid && conformance.error) {
+    console.log(`    - ERROR: ${conformance.error}`);
+  }
+
   const failures: string[] = [];
   if (!modelReport.passed) {
     failures.push(`Exhaustive model check failed with ${modelReport.counterexamples.length} counterexample(s).`);
@@ -173,6 +212,9 @@ function runVerifyProofsCommand(): void {
   }
   if (antt.present && !antt.valid) {
     failures.push(`AnTT proof receipt invalid: ${antt.error ?? 'unknown error'}`);
+  }
+  if (!conformance.valid) {
+    failures.push(`Proof-to-runtime conformance failed: ${conformance.error ?? 'unknown error'}`);
   }
   if (failures.length > 0) {
     throw new Error(failures.join(' '));
@@ -185,10 +227,21 @@ async function runPullThePlugCommand(): Promise<void> {
   const checkpointDir = path.resolve(process.cwd(), config.authority.checkpointDir);
   const tsxCli = path.resolve(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
-  console.log(`\n[PULL-THE-PLUG] 1/3 Launching child Night Shift worker (${shiftId}) with mid-shift SIGKILL after lane-flaky...`);
+  console.log(`\n[PULL-THE-PLUG] 1/3 Launching child Night Shift worker (${shiftId}, deterministic sequential mode) with mid-shift SIGKILL after lane-flaky...`);
   const firstRun = spawnSync(
     process.execPath,
-    [tsxCli, 'src/cli.ts', 'run', '--demo', '--shift-id', shiftId, '--crash-after-step', 'lane-flaky'],
+    [
+      tsxCli,
+      'src/cli.ts',
+      'run',
+      '--demo',
+      '--execution-mode',
+      'sequential',
+      '--shift-id',
+      shiftId,
+      '--crash-after-step',
+      'lane-flaky',
+    ],
     {
       cwd: process.cwd(),
       stdio: 'inherit',
@@ -261,7 +314,8 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
     const shiftId = `shift-overnight-c${cycle}-${Date.now().toString(36)}`;
     logger.info('overnight_cycle_start', `Starting overnight cycle #${cycle} (${shiftId})`);
     try {
-      const bundle = await runNightShift({ shiftId, mode });
+      const executionMode = parseExecutionModeFlag(args);
+      const bundle = await runNightShift({ shiftId, mode, executionMode });
       generateMorningBriefing(bundle.state, config.reporting.outputDir);
       try {
         await maybeDeliverBriefing(bundle.state, config, args);
@@ -302,19 +356,21 @@ async function main(): Promise<void> {
       const mode = args.includes('--demo') ? 'demo' : 'live';
       const bundle = await runNightShift({
         mode,
+        executionMode: parseExecutionModeFlag(args),
         shiftId: getArgValue(args, '--shift-id'),
         targetDir: getArgValue(args, '--target'),
         crashAfterStep: getArgValue(args, '--crash-after-step'),
       });
       const briefing = generateMorningBriefing(bundle.state, config.reporting.outputDir);
-      console.log(`Shift ${bundle.shiftId} finished (${bundle.state.status}). Briefing: ${briefing.htmlPath}`);
+      console.log(`Shift ${bundle.shiftId} finished (${bundle.state.status}, ${bundle.state.executionMode ?? 'parallel'}). Briefing: ${briefing.htmlPath}`);
       await maybeDeliverBriefing(bundle.state, config, args);
       break;
     }
     case 'demo': {
-      const bundle = await runNightShift({ mode: 'demo' });
+      const executionMode = parseExecutionModeFlag(args);
+      const bundle = await runNightShift({ mode: 'demo', executionMode });
       const briefing = generateMorningBriefing(bundle.state, config.reporting.outputDir);
-      console.log(`\nDemo shift ${bundle.shiftId} completed!`);
+      console.log(`\nDemo shift ${bundle.shiftId} completed (${bundle.state.executionMode ?? 'parallel'}, maxConcurrency=${bundle.state.maxConcurrentLanes ?? config.authority.maxConcurrentLanes})!`);
       console.log(`  - Verified Draft PRs : ${bundle.state.tasks.filter((t) => t.status === 'passed').length}`);
       console.log(`  - Escalated/Refused  : ${bundle.state.tasks.filter((t) => t.status === 'needs_human' || t.status === 'skipped').length}`);
       console.log(`  - Hooks Blocked      : ${bundle.state.hookInterceptions.length}`);
@@ -325,7 +381,10 @@ async function main(): Promise<void> {
     }
     case 'resume': {
       const mode = args.includes('--live') ? 'live' : 'demo';
-      const bundle = await resumeNightShift(getArgValue(args, '--shift-id'), { mode });
+      const bundle = await resumeNightShift(getArgValue(args, '--shift-id'), {
+        mode,
+        executionMode: parseExecutionModeFlag(args),
+      });
       const briefing = generateMorningBriefing(bundle.state, config.reporting.outputDir);
       console.log(`Resumed shift ${bundle.shiftId} cleanly. Briefing: ${briefing.htmlPath}`);
       await maybeDeliverBriefing(bundle.state, config, args);

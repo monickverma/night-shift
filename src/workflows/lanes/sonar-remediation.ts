@@ -5,8 +5,10 @@ import type {
   HookInterception,
   LaneTaskResult,
 } from '../../types.js';
+import type { BrowserVerifyConfig } from '../../config.js';
 import { evaluateGuardrailHook } from '../../hooks/guardrails.js';
 import { ShiftLogger } from '../../logging/shift-logger.js';
+import { verifyLaneUiChanges } from '../../sandbox/browser-verify.js';
 import { runTirionInSandbox } from '../../sandbox/tirion-worker.js';
 import { createWorktree, getWorktreeDiff, openDraftPr, removeWorktree } from '../../sandbox/worktree.js';
 import { SonarClient, scanLocalSonarIssues } from '../../sonar/client.js';
@@ -27,6 +29,7 @@ export interface LaneRunContext {
   readonly stressRuns?: number;
   readonly maxTasksPerShift?: Readonly<Record<string, number>>;
   readonly maxIterationsPerTask?: number;
+  readonly browserVerify?: BrowserVerifyConfig;
 }
 
 function nowIso(): string {
@@ -212,7 +215,7 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
       tirionCommand: ctx.tirionCommand,
       timeoutMs: ctx.timeoutMs,
       killSwitchPath: ctx.killSwitchPath,
-      sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions.json'),
+      sessionStorePath: path.join(ctx.checkpointDir, 'subagent-sessions-sonar-remediation.json'),
       taskPrompt: `Remediate SonarQube issues in ${issues.map((i) => i.component).join(', ')}: replace MD5 with SHA-256, remove eval(), enforce strict equality.`,
       demoScript: buildDemoSonarPatchScript(createdWorktree ? targetRel : path.join('src', 'auth.ts')),
     });
@@ -246,13 +249,28 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
       : buildInlineDiff('demo-target/src/auth.ts', beforeContent, afterContent);
 
     const workerOk = workerResult.status === 'succeeded' && workerResult.exitCode === 0;
-    const passed = workerOk && remainingIssues.length < issues.length && gate.status === 'OK';
+    const browserVerify =
+      workerOk && remainingIssues.length < issues.length && gate.status === 'OK'
+        ? await verifyLaneUiChanges({
+            worktreePath,
+            repoRoot: ctx.repoRoot,
+            lane: 'sonar-remediation',
+            taskId,
+            diffPreview,
+            logger: ctx.logger,
+            loopTrace,
+            killSwitchPath: ctx.killSwitchPath,
+            config: ctx.browserVerify,
+          })
+        : undefined;
+    const browserOk = browserVerify === undefined || browserVerify.passed;
+    const passed = workerOk && remainingIssues.length < issues.length && gate.status === 'OK' && browserOk;
     const pr = passed
       ? openDraftPr({
           worktreePath,
           branch,
           title: `[Night Shift] Remediate ${issues.length} SonarQube security & code smell findings`,
-          body: `Automated overnight remediation via Omega + Tirion.\n\n- Issues resolved: ${issues.length - remainingIssues.length}\n- Quality Gate: ${gate.status}`,
+          body: `Automated overnight remediation via Omega + Tirion.\n\n- Issues resolved: ${issues.length - remainingIssues.length}\n- Quality Gate: ${gate.status}${browserVerify?.ran ? `\n- browser_verify: PASS (${browserVerify.targetUrl ?? 'loopback'})` : ''}`,
           dryRun: ctx.mode === 'demo',
           killSwitchPath: ctx.killSwitchPath,
         })
@@ -264,7 +282,7 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
       timestamp: nowIso(),
       summary: pr
         ? `Draft PR ready (${pr.prUrl}); human review required before merge.`
-        : `Admission gate refused PR (workerOk=${String(workerOk)}, remaining=${remainingIssues.length}, gate=${gate.status}).`,
+        : `Admission gate refused PR (workerOk=${String(workerOk)}, remaining=${remainingIssues.length}, gate=${gate.status}, browserOk=${String(browserOk)}).`,
     });
 
     ctx.logger.info('lane_complete', `Lane 1 resolved ${issues.length - remainingIssues.length} Sonar issue(s)`, {
@@ -291,13 +309,18 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
           : `Remediation did not clear admission gate (worker=${workerResult.status}, remaining=${remainingIssues.length}, gate=${gate.status}).`,
         failureReason: passed
           ? undefined
-          : workerResult.stderr || `Worker exitCode=${workerResult.exitCode}, gate=${gate.status}.`,
+          : !browserOk
+            ? browserVerify?.detail
+            : workerResult.stderr || `Worker exitCode=${workerResult.exitCode}, gate=${gate.status}.`,
         humanActionRequired: passed
           ? undefined
-          : 'Inspect remaining Sonar findings and Tirion worker output before opening a PR.',
+          : !browserOk
+            ? 'Fix UI errors reported by headless browser_verify before opening a PR.'
+            : 'Inspect remaining Sonar findings and Tirion worker output before opening a PR.',
         diffPreview,
         testsPassed: workerOk,
         qualityGate: gate.status,
+        ...(browserVerify ? { browserVerify } : {}),
         loopTrace,
         subagentSessionId: workerResult.sessionId,
         hookInterceptions: interceptions,

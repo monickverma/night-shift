@@ -26,6 +26,25 @@
       </div>
     </header>
 
+    <section class="control-bar" aria-label="Shift execution controls">
+      <div class="control-actions">
+        <button id="btn-run-demo" class="btn btn-accent" type="button">Run Demo Shift</button>
+        <button id="btn-run-live" class="btn btn-secondary" type="button">Run Live Shift</button>
+        <button id="btn-pull-plug" class="btn btn-warn" type="button">Pull-the-Plug Test</button>
+      </div>
+      <div class="run-status-wrap" aria-live="polite">
+        <div class="run-status-top">
+          <span id="run-state-badge" class="badge badge-neutral">IDLE</span>
+          <span id="run-phase-text" class="mono-dim">Idle — ready for next shift</span>
+          <span id="run-progress-pct" class="mono accent">0%</span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="run-progressbar">
+          <div class="progress-fill" id="run-progress-fill"></div>
+        </div>
+        <p id="run-feedback" class="control-feedback" hidden></p>
+      </div>
+    </section>
+
     <section class="telemetry-bar" aria-label="Shift telemetry">
       <div class="metric">
         <span class="metric-label">Shift ID</span>
@@ -53,26 +72,98 @@
       </div>
     </section>
 
-    <main id="main-content" class="workspace">
-      <section class="panel panel-lanes" aria-labelledby="lanes-heading">
-        <div class="panel-head">
-          <h2 id="lanes-heading">4-Lane Overnight Matrix</h2>
-          <span class="mono-dim" id="checkpoint-pill">0 checkpoints</span>
-        </div>
-        <div id="lane-matrix" class="lane-grid"></div>
-      </section>
-
-      <aside class="inspector-column">
-        <section class="panel" aria-labelledby="loop-heading">
+    <main id="main-content" class="control-plane">
+      <div class="primary-split">
+        <section class="panel panel-lanes" aria-labelledby="lanes-heading">
           <div class="panel-head">
-            <h2 id="loop-heading">Brain + Hands Loop Inspector</h2>
-            <span class="mono-dim" id="inspector-task-id">Select a task</span>
+            <h2 id="lanes-heading">4-Lane Overnight Matrix</h2>
+            <span class="mono-dim" id="checkpoint-pill">0 checkpoints</span>
           </div>
-          <div id="loop-inspector" class="inspector-body">
-            <p class="empty-state">Select any task card from the 4-lane matrix to inspect its Plan &rarr; Execute &rarr; Guardrail &rarr; Verify loop and diff.</p>
-          </div>
+          <div id="lane-matrix" class="lane-grid"></div>
         </section>
 
+        <section class="panel panel-inspector" aria-labelledby="loop-heading">
+          <div class="panel-head">
+            <div class="panel-head-title">
+              <h2 id="loop-heading">Agent Thread Inspector</h2>
+              <span class="mono-dim" id="inspector-task-id">Select a task</span>
+            </div>
+            <div id="inspector-meta-badges" class="inspector-badges"></div>
+          </div>
+
+          <div class="inspector-tabs" role="tablist" aria-label="Thread inspector views">
+            <button type="button" role="tab" class="tab-btn active" id="tab-timeline" data-tab="timeline" aria-selected="true" aria-controls="loop-inspector">Timeline</button>
+            <button type="button" role="tab" class="tab-btn" id="tab-diff" data-tab="diff" aria-selected="false" aria-controls="loop-inspector">Worktree Diff</button>
+            <button type="button" role="tab" class="tab-btn" id="tab-hooks" data-tab="hooks" aria-selected="false" aria-controls="loop-inspector">Hooks</button>
+            <button type="button" role="tab" class="tab-btn" id="tab-directives" data-tab="directives" aria-selected="false" aria-controls="loop-inspector">Directives <span id="directives-count-pill" class="tab-count">0</span></button>
+          </div>
+
+          <div id="loop-inspector" class="inspector-body" role="tabpanel" aria-labelledby="tab-timeline">
+            <p class="empty-state">Select any task card from the 4-lane matrix to inspect its Brain+Hands loop, worktree diff, hooks, and steering directives.</p>
+          </div>
+
+          <form id="steer-form" class="steer-composer" aria-label="Thread steering directive">
+            <div class="steer-composer-head">
+              <label for="steer-input" class="mono-dim">Steer / follow-up directive</label>
+              <span id="steer-target-hint" class="mono-dim">No thread selected</span>
+            </div>
+            <textarea
+              id="steer-input"
+              class="steer-textarea"
+              rows="2"
+              maxlength="2000"
+              placeholder="Send a follow-up instruction for this lane/task (always gated by guardrails &amp; kill switch)..."
+              disabled
+            ></textarea>
+            <div class="steer-controls">
+              <label class="steer-mode-label" for="steer-dispatch-mode">
+                <span class="sr-only">Directive mode</span>
+                <select id="steer-dispatch-mode" class="control-select" disabled>
+                  <option value="queue">Queue for next cycle</option>
+                  <option value="dispatch">Run scoped worker</option>
+                </select>
+              </label>
+              <button id="steer-submit-btn" class="btn btn-accent" type="submit" disabled>Send Directive</button>
+            </div>
+            <p id="steer-feedback" class="control-feedback" aria-live="polite" hidden></p>
+          </form>
+        </section>
+      </div>
+
+      <section class="panel panel-terminal" id="terminal-panel" aria-labelledby="terminal-heading">
+        <div class="panel-head terminal-head">
+          <div class="panel-head-title">
+            <h2 id="terminal-heading">Live Worker Terminal</h2>
+            <span id="terminal-stream-status" class="badge badge-neutral">CONNECTING</span>
+            <span id="terminal-line-count" class="mono-dim">0 lines</span>
+          </div>
+          <div class="terminal-toolbar">
+            <label class="toolbar-field" for="log-lane-filter">
+              <span class="sr-only">Filter by lane</span>
+              <select id="log-lane-filter" class="control-select">
+                <option value="all">All lanes</option>
+                <option value="sonar-remediation">Lane 1 · Sonar</option>
+                <option value="flaky-coverage">Lane 2 · Flaky</option>
+                <option value="dep-cve-upgrade">Lane 3 · Deps</option>
+                <option value="issue-to-pr">Lane 4 · Issues</option>
+              </select>
+            </label>
+            <label class="toolbar-field" for="log-task-filter">
+              <span class="sr-only">Filter by task</span>
+              <select id="log-task-filter" class="control-select">
+                <option value="all">All tasks</option>
+              </select>
+            </label>
+            <button id="log-match-selected-btn" class="btn btn-secondary btn-compact" type="button">Selected Task</button>
+            <button id="log-autoscroll-toggle" class="btn btn-secondary btn-compact active-toggle" type="button" aria-pressed="true">Auto-scroll: ON</button>
+            <button id="log-expand-btn" class="btn btn-secondary btn-compact" type="button" aria-pressed="false">Expand</button>
+            <button id="log-clear-btn" class="btn btn-secondary btn-compact" type="button">Clear</button>
+          </div>
+        </div>
+        <div id="terminal-output" class="terminal-screen" role="log" aria-live="off" aria-label="Streaming worker stdout, stderr, and shift logs"></div>
+      </section>
+
+      <div class="ops-grid">
         <section class="panel" id="formal-proofs-panel" aria-labelledby="proofs-heading">
           <div class="panel-head">
             <h2 id="proofs-heading">Formal Verification &amp; AnTT Proofs</h2>
@@ -109,7 +200,7 @@
           </div>
           <div id="delivery-receipt-feed" class="feed-list"></div>
         </section>
-      </aside>
+      </div>
     </main>
   </div>
   <script src="/app.js"></script>

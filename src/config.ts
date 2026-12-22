@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chatCompletionsModel, type ModelProvider } from '@future-agi/omega-core';
+import type { ExecutionMode } from './types.js';
 
 export interface ScheduleConfig {
   readonly cron: string;
@@ -12,6 +13,7 @@ export interface AuthorityConfig {
   readonly targetBranchPrefix: string;
   readonly openDraftPrOnly: boolean;
   readonly allowAutoMerge: boolean;
+  readonly executionMode?: ExecutionMode;
   readonly maxConcurrentLanes: number;
   readonly maxIterationsPerTask: number;
   readonly maxBudgetUsd: number;
@@ -108,6 +110,18 @@ export interface ReportingConfig {
   readonly delivery?: DeliveryConfig;
 }
 
+export interface BrowserVerifyConfig {
+  readonly enabled: boolean;
+  readonly browserPath?: string;
+  readonly screenshotDir?: string;
+  readonly timeoutMs?: number;
+  readonly failOnConsoleError?: boolean;
+  readonly viewport?: {
+    readonly width: number;
+    readonly height: number;
+  };
+}
+
 export interface NightShiftConfig {
   readonly projectName: string;
   readonly schedule: ScheduleConfig;
@@ -117,8 +131,11 @@ export interface NightShiftConfig {
   readonly tirion: TirionConfig;
   readonly sonar: SonarConfig;
   readonly dashboard: DashboardConfig;
+  readonly browserVerify?: BrowserVerifyConfig;
   readonly reporting: ReportingConfig;
 }
+
+const VALID_EXECUTION_MODES = new Set<string>(['parallel', 'sequential']);
 
 function validateAuthority(authority: Partial<AuthorityConfig>): void {
   if (authority.allowAutoMerge) {
@@ -126,6 +143,20 @@ function validateAuthority(authority: Partial<AuthorityConfig>): void {
   }
   if (!authority.openDraftPrOnly) {
     throw new Error('Safety violation: openDraftPrOnly must be true in nightshift.config.json.');
+  }
+  if (
+    authority.executionMode !== undefined &&
+    !VALID_EXECUTION_MODES.has(authority.executionMode)
+  ) {
+    throw new Error('Safety violation: executionMode must be "parallel" or "sequential".');
+  }
+  if (
+    authority.maxConcurrentLanes !== undefined &&
+    (typeof authority.maxConcurrentLanes !== 'number' ||
+      !Number.isInteger(authority.maxConcurrentLanes) ||
+      authority.maxConcurrentLanes < 1)
+  ) {
+    throw new Error('Safety violation: maxConcurrentLanes must be a positive integer.');
   }
   if (
     typeof authority.targetBranchPrefix !== 'string' ||
@@ -179,6 +210,26 @@ function validateDelivery(delivery?: DeliveryConfig): void {
   }
 }
 
+function validateBrowserVerify(browserVerify?: BrowserVerifyConfig): void {
+  if (!browserVerify) {
+    return;
+  }
+  if (
+    browserVerify.timeoutMs !== undefined &&
+    (typeof browserVerify.timeoutMs !== 'number' ||
+      !Number.isFinite(browserVerify.timeoutMs) ||
+      browserVerify.timeoutMs <= 0)
+  ) {
+    throw new Error('Invalid browserVerify.timeoutMs: must be a positive finite number.');
+  }
+  if (browserVerify.viewport) {
+    const { width, height } = browserVerify.viewport;
+    if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+      throw new Error('Invalid browserVerify.viewport: width and height must be positive integers.');
+    }
+  }
+}
+
 export function validateConfig(raw: unknown): NightShiftConfig {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Invalid nightshift.config.json: expected an object.');
@@ -188,6 +239,7 @@ export function validateConfig(raw: unknown): NightShiftConfig {
     throw new Error('Invalid nightshift.config.json: missing projectName, authority, or lanes.');
   }
   validateAuthority(candidate.authority);
+  validateBrowserVerify(candidate.browserVerify);
   validateDelivery(candidate.reporting?.delivery);
   return candidate as NightShiftConfig;
 }

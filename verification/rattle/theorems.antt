@@ -408,6 +408,39 @@ theorem4_crash_recovery_exact_once totalLanes k i _ hi =
       cond_false (ltb i k) zero (cond (ltb i totalLanes) one zero) hfalse
       ∙ cond_true (ltb i totalLanes) one zero ht))
 
+-- THEOREM 4 (Parallel Out-of-Order Extension): Crash-Recovery Exact-Once Idempotency
+-- For ANY workflow of `totalLanes` lanes executing concurrently in a parallel superstep,
+-- ANY arbitrary completion predicate `done : Nat → Bool` (capturing out-of-order partial
+-- superstep checkpoints such as {sonar, deps} finished before {flaky, issues}),
+-- and ANY lane `i < totalLanes`:
+--   1. Total executions across pre-crash + resume equals exactly 1.
+--   2. Already-checkpointed lanes (`done i = true`) execute 0 times on resume.
+--   3. Uncompleted lanes (`done i = false`) execute 0 times pre-crash and 1 time on resume.
+abbrev pub preCrashRunsPar : (Nat → Bool) → Nat → Nat
+preCrashRunsPar done i = cond (done i) one zero
+
+abbrev pub resumeRunsPar : (Nat → Bool) → Nat → Nat → Nat
+resumeRunsPar done totalLanes i =
+  cond (done i) zero (cond (ltb i totalLanes) one zero)
+
+abbrev pub totalRunsPar : (Nat → Bool) → Nat → Nat → Nat
+totalRunsPar done totalLanes i = preCrashRunsPar done i + resumeRunsPar done totalLanes i
+
+pub theorem4_parallel_crash_recovery_exact_once :
+    (totalLanes : Nat) (done : Nat → Bool) (i : Nat)
+    → i < totalLanes
+    → (totalRunsPar done totalLanes i ≡ one)
+      × (done i ≡ true → resumeRunsPar done totalLanes i ≡ zero)
+      × (done i ≡ false → (preCrashRunsPar done i ≡ zero) × (resumeRunsPar done totalLanes i ≡ one))
+theorem4_parallel_crash_recovery_exact_once totalLanes done i hi =
+  let ht = ltb_true_of_lt i totalLanes hi in
+  (exact_once_split (done i) (ltb i totalLanes) ht,
+   λ hdone. cond_true (done i) zero (cond (ltb i totalLanes) one zero) hdone,
+   λ hnot.
+     (cond_false (done i) one zero hnot,
+      cond_false (done i) zero (cond (ltb i totalLanes) one zero) hnot
+      ∙ cond_true (ltb i totalLanes) one zero ht))
+
 -- ============================================================================
 -- Section 4: Admission Gate Soundness (src/config.ts & lanes/*.ts)
 --   Theorem 5: admittedDraftPr => testsPassed && qualityGateOk && !autoMerge

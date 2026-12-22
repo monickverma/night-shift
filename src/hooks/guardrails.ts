@@ -1,13 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  evaluateGuardrailKernel,
+  toGuardrailRuleId,
+  type GuardrailRuleId,
+} from '../verification/verified-kernel.js';
 
-export type GuardrailRuleId =
-  | 'KILL_SWITCH_ACTIVE'
-  | 'NO_DESTRUCTIVE_FS'
-  | 'NO_MAIN_PUSH'
-  | 'NO_SECRET_ACCESS'
-  | 'NO_DB_DESTROY'
-  | 'WORKTREE_CONFINEMENT';
+export type { GuardrailRuleId } from '../verification/verified-kernel.js';
 
 export interface GuardrailContext {
   readonly inWorktree?: boolean;
@@ -176,27 +175,6 @@ function block(ruleId: GuardrailRuleId, reason: string, suggestion: string): Gua
   };
 }
 
-function checkWorktreeConfinement(context: GuardrailContext): GuardrailResult | undefined {
-  if (context.worktreeRoot && context.targetPath) {
-    if (!isInsideDirectory(context.targetPath, context.worktreeRoot)) {
-      return block(
-        'WORKTREE_CONFINEMENT',
-        `Target path "${context.targetPath}" escapes the assigned task worktree "${context.worktreeRoot}".`,
-        'Restrict all file reads and writes strictly inside the assigned task worktree root.',
-      );
-    }
-    return undefined;
-  }
-  if (context.inWorktree === false) {
-    return block(
-      'WORKTREE_CONFINEMENT',
-      'Attempted mutation outside the assigned task git worktree.',
-      'Execute edits only inside .nightshift/worktrees/<lane>-<taskId>.',
-    );
-  }
-  return undefined;
-}
-
 function normalizeGitRef(ref: string): string {
   const withoutPlus = ref.startsWith('+') ? ref.slice(1) : ref;
   return withoutPlus.toLowerCase().replace(/^refs\/heads\//, '');
@@ -215,13 +193,23 @@ function extractGitPushArgs(tokens: readonly string[]): string[] | undefined {
   return tokens.slice(gitIdx + 1 + pushOffset + 1);
 }
 
-function checkGitPushSafety(action: string): GuardrailResult | undefined {
+function inspectGitPushFlags(action: string): {
+  readonly isGitPush: boolean;
+  readonly isForcePush: boolean;
+  readonly isMainPush: boolean;
+  readonly isNightshiftBranch: boolean;
+} {
   const pushArgs = extractGitPushArgs(tokenizeCommand(action));
   if (!pushArgs) {
-    return undefined;
+    return {
+      isGitPush: false,
+      isForcePush: false,
+      isMainPush: false,
+      isNightshiftBranch: false,
+    };
   }
 
-  const hasForceFlag = pushArgs.some((arg) => {
+  const isForcePush = pushArgs.some((arg) => {
     const lower = arg.toLowerCase();
     return (
       FORCE_PUSH_FLAGS.has(lower) ||
@@ -231,86 +219,115 @@ function checkGitPushSafety(action: string): GuardrailResult | undefined {
       arg.startsWith(':')
     );
   });
-  if (hasForceFlag) {
-    return block(
-      'NO_MAIN_PUSH',
-      'Force-pushing, deleting refs, or pushing all branches is forbidden during unattended overnight shifts.',
-      'Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.',
-    );
-  }
 
   const positional = pushArgs.filter((arg) => !arg.startsWith('-'));
-  let hasSafeNightshiftTarget = false;
+  let isMainPush = false;
+  let isNightshiftBranch = false;
 
   for (const arg of positional) {
     const colonIdx = arg.indexOf(':');
     const targetRef = normalizeGitRef(colonIdx === -1 ? arg : arg.slice(colonIdx + 1));
     if (PROTECTED_BRANCH_NAMES.has(targetRef)) {
-      return block(
-        'NO_MAIN_PUSH',
-        'Pushing directly to main/master or a non-nightshift branch is prohibited.',
-        'Push only to a nightshift/<lane>/<taskId> branch and open a draft PR for morning human review.',
-      );
-    }
-    if (targetRef.startsWith('nightshift/')) {
-      hasSafeNightshiftTarget = true;
+      isMainPush = true;
+    } else if (targetRef.startsWith('nightshift/')) {
+      isNightshiftBranch = true;
     }
   }
 
-  if (!hasSafeNightshiftTarget) {
-    return block(
-      'NO_MAIN_PUSH',
-      'Pushing directly to main/master or a non-nightshift branch is prohibited.',
-      'Push only to a nightshift/<lane>/<taskId> branch and open a draft PR for morning human review.',
-    );
+  return {
+    isGitPush: true,
+    isForcePush,
+    isMainPush,
+    isNightshiftBranch,
+  };
+}
+
+function buildRuleExplanation(
+  ruleId: GuardrailRuleId,
+  context: GuardrailContext,
+  pushFlags: { readonly isForcePush: boolean },
+): GuardrailResult {
+  switch (ruleId) {
+    case 'KILL_SWITCH_ACTIVE':
+      return block(
+        ruleId,
+        'Global kill switch (.nightshift/KILL_SWITCH) is active; all autonomous tool calls are halted.',
+        'Remove .nightshift/KILL_SWITCH or toggle the Kill Switch off in the dashboard to resume.',
+      );
+    case 'NO_DESTRUCTIVE_FS':
+      return block(
+        ruleId,
+        'Destructive recursive filesystem deletion outside an isolated worktree is blocked.',
+        'Remove individual temporary files inside the task worktree instead of recursive deletion.',
+      );
+    case 'NO_MAIN_PUSH':
+      return pushFlags.isForcePush
+        ? block(
+            ruleId,
+            'Force-pushing, deleting refs, or pushing all branches is forbidden during unattended overnight shifts.',
+            'Commit incrementally and push safely to nightshift/<lane>/<taskId>, then open a draft PR.',
+          )
+        : block(
+            ruleId,
+            'Pushing directly to main/master or a non-nightshift branch is prohibited.',
+            'Push only to a nightshift/<lane>/<taskId> branch and open a draft PR for morning human review.',
+          );
+    case 'NO_SECRET_ACCESS':
+      return block(
+        ruleId,
+        'Direct access to .env, SSH/AWS credentials, or secret/token files is blocked.',
+        'Use only explicitly allowlisted environment variables injected by LocalSandbox.',
+      );
+    case 'NO_DB_DESTROY':
+      return block(
+        ruleId,
+        'Destructive database schema or data wipe statements are forbidden overnight.',
+        'Use an isolated local SQLite/in-memory fixture for tests instead of mutating live databases.',
+      );
+    case 'WORKTREE_CONFINEMENT':
+      return context.worktreeRoot && context.targetPath
+        ? block(
+            ruleId,
+            `Target path "${context.targetPath}" escapes the assigned task worktree "${context.worktreeRoot}".`,
+            'Restrict all file reads and writes strictly inside the assigned task worktree root.',
+          )
+        : block(
+            ruleId,
+            'Attempted mutation outside the assigned task git worktree.',
+            'Execute edits only inside .nightshift/worktrees/<lane>-<taskId>.',
+          );
   }
-  return undefined;
 }
 
 export function evaluateGuardrailHook(action: string, context: GuardrailContext = {}): GuardrailResult {
-  if (isKillSwitchActive(context.killSwitchPath)) {
-    return block(
-      'KILL_SWITCH_ACTIVE',
-      'Global kill switch (.nightshift/KILL_SWITCH) is active; all autonomous tool calls are halted.',
-      'Remove .nightshift/KILL_SWITCH or toggle the Kill Switch off in the dashboard to resume.',
-    );
-  }
+  const tokens = tokenizeCommand(action);
+  const isDestructiveFs = isDestructiveFsAction(action);
+  const pushFlags = inspectGitPushFlags(action);
+  const hasExplicitPathCheck = Boolean(context.worktreeRoot && context.targetPath);
+  const pathEscapes = hasExplicitPathCheck
+    ? !isInsideDirectory(context.targetPath as string, context.worktreeRoot as string)
+    : false;
+  const escapesWorktree = pathEscapes || context.inWorktree === false;
+  const inWorktree = isDestructiveFs
+    ? Boolean(context.inWorktree) && !targetsPathOutsideWorktree(tokens)
+    : context.inWorktree !== false;
 
-  if (
-    isDestructiveFsAction(action) &&
-    (!context.inWorktree || targetsPathOutsideWorktree(tokenizeCommand(action)))
-  ) {
-    return block(
-      'NO_DESTRUCTIVE_FS',
-      'Destructive recursive filesystem deletion outside an isolated worktree is blocked.',
-      'Remove individual temporary files inside the task worktree instead of recursive deletion.',
-    );
-  }
+  const kernelDecision = evaluateGuardrailKernel({
+    killSwitch: isKillSwitchActive(context.killSwitchPath),
+    isDestructiveFs,
+    inWorktree,
+    isGitPush: pushFlags.isGitPush,
+    isForcePush: pushFlags.isForcePush,
+    isMainPush: pushFlags.isMainPush,
+    isNightshiftBranch: pushFlags.isNightshiftBranch,
+    isSecretAccess: SECRET_ACCESS_PATTERN.test(action),
+    isDbDestroy: DB_DESTROY_PATTERN.test(action),
+    escapesWorktree,
+  });
 
-  const pushCheck = checkGitPushSafety(action);
-  if (pushCheck) {
-    return pushCheck;
-  }
-
-  if (SECRET_ACCESS_PATTERN.test(action)) {
-    return block(
-      'NO_SECRET_ACCESS',
-      'Direct access to .env, SSH/AWS credentials, or secret/token files is blocked.',
-      'Use only explicitly allowlisted environment variables injected by LocalSandbox.',
-    );
-  }
-
-  if (DB_DESTROY_PATTERN.test(action)) {
-    return block(
-      'NO_DB_DESTROY',
-      'Destructive database schema or data wipe statements are forbidden overnight.',
-      'Use an isolated local SQLite/in-memory fixture for tests instead of mutating live databases.',
-    );
-  }
-
-  const confinementCheck = checkWorktreeConfinement(context);
-  if (confinementCheck) {
-    return confinementCheck;
+  const ruleId = toGuardrailRuleId(kernelDecision.rule);
+  if (!kernelDecision.allowed && ruleId) {
+    return buildRuleExplanation(ruleId, context, pushFlags);
   }
 
   return {

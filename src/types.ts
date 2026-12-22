@@ -4,6 +4,8 @@ export type LaneId =
   | 'dep-cve-upgrade'
   | 'issue-to-pr';
 
+export type ExecutionMode = 'parallel' | 'sequential';
+
 export type TaskStatus =
   | 'queued'
   | 'running'
@@ -71,6 +73,29 @@ export interface SonarMetricsSnapshot {
   readonly qualityGate: QualityGateStatus;
 }
 
+export interface BrowserVerifyResult {
+  readonly ran: boolean;
+  readonly passed: boolean;
+  readonly targetUrl?: string;
+  readonly entryFile?: string;
+  readonly browserPath?: string;
+  readonly uiFilesChanged: readonly string[];
+  readonly consoleErrors: readonly string[];
+  readonly pageErrors: readonly string[];
+  readonly failedRequests: readonly string[];
+  readonly screenshotPath?: string;
+  readonly title?: string;
+  readonly horizontalOverflowPx?: number;
+  readonly durationMs: number;
+  readonly skippedReason?:
+    | 'disabled'
+    | 'no_ui_changes'
+    | 'browser_not_found'
+    | 'no_html_entry'
+    | 'kill_switch_active';
+  readonly detail: string;
+}
+
 export interface LaneTaskResult {
   readonly taskId: string;
   readonly lane: LaneId;
@@ -89,6 +114,7 @@ export interface LaneTaskResult {
   readonly diffPreview?: string;
   readonly testsPassed: boolean;
   readonly qualityGate: QualityGateStatus;
+  readonly browserVerify?: BrowserVerifyResult;
   readonly loopTrace: readonly BrainHandsLoopEntry[];
   readonly subagentSessionId?: string;
   readonly hookInterceptions: readonly HookInterception[];
@@ -120,6 +146,8 @@ export interface FormalVerificationSummary {
 export interface ShiftState {
   readonly shiftId: string;
   readonly mode: 'live' | 'demo';
+  readonly executionMode?: ExecutionMode;
+  readonly maxConcurrentLanes?: number;
   readonly startedAt: string;
   readonly updatedAt: string;
   readonly endedAt?: string;

@@ -25,6 +25,8 @@ describe('config', () => {
     expect(cfg.projectName).toBe('night-shift');
     expect(cfg.authority.allowAutoMerge).toBe(false);
     expect(cfg.authority.openDraftPrOnly).toBe(true);
+    expect(cfg.authority.executionMode).toBe('parallel');
+    expect(cfg.authority.maxConcurrentLanes).toBe(4);
     expect(cfg.authority.targetBranchPrefix).toBe('nightshift/');
     expect(cfg.dashboard.port).toBe(4310);
   });
@@ -39,6 +41,27 @@ describe('config', () => {
     expect(() =>
       validateConfig({ ...cfg, authority: { ...cfg.authority, openDraftPrOnly: false } }),
     ).toThrow(/openDraftPrOnly/i);
+    expect(() =>
+      validateConfig({
+        ...cfg,
+        authority: { ...cfg.authority, executionMode: 'chaos' as 'parallel' },
+      }),
+    ).toThrow(/executionMode/i);
+    expect(() =>
+      validateConfig({ ...cfg, authority: { ...cfg.authority, maxConcurrentLanes: 0 } }),
+    ).toThrow(/maxConcurrentLanes/i);
+    expect(() =>
+      validateConfig({
+        ...cfg,
+        browserVerify: { enabled: true, timeoutMs: 0 },
+      }),
+    ).toThrow(/browserVerify\.timeoutMs/i);
+    expect(() =>
+      validateConfig({
+        ...cfg,
+        browserVerify: { enabled: true, viewport: { width: 0, height: 800 } },
+      }),
+    ).toThrow(/browserVerify\.viewport/i);
     expect(() =>
       validateConfig({ ...cfg, authority: { ...cfg.authority, targetBranchPrefix: 'main/' } }),
     ).toThrow(/targetBranchPrefix/i);

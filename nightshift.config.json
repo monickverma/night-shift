@@ -9,6 +9,7 @@
     "targetBranchPrefix": "nightshift/",
     "openDraftPrOnly": true,
     "allowAutoMerge": false,
+    "executionMode": "parallel",
     "maxConcurrentLanes": 4,
     "maxIterationsPerTask": 4,
     "maxBudgetUsd": 15.0,
@@ -61,6 +62,16 @@
   "dashboard": {
     "port": 4310,
     "host": "127.0.0.1"
+  },
+  "browserVerify": {
+    "enabled": true,
+    "screenshotDir": "reports/browser-verify",
+    "timeoutMs": 15000,
+    "failOnConsoleError": true,
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    }
   },
   "reporting": {
     "logFile": "runs/night-shift.log",
