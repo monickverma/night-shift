@@ -306,7 +306,7 @@ export function buildFlakeExplanation(params: {
 }
 
 function evaluateSeedBoundary(source: string, seed: number): boolean | null {
-  const returnMatch = /return\s+(.+?);/.exec(source);
+  const returnMatch = /return[ \t]+([^;\r\n]+);/.exec(source);
   if (!returnMatch) return null;
   const expr = returnMatch[1].trim();
   const validPattern =

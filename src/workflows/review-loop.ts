@@ -94,7 +94,7 @@ const ADDED_TEST_SABOTAGE_PATTERNS: readonly {
   },
   {
     rule: 'NO_EMPTY_CATCH',
-    pattern: /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/,
+    pattern: /\bcatch[ \t]*(?:\([^)\r\n]*\))?[ \t]*\{[ \t\r\n]*\}/,
     message: 'Diff introduces an empty catch block that silently swallows runtime failures.',
     fixHint: 'Handle or rethrow the error explicitly with structured diagnostics.',
   },

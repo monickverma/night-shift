@@ -138,6 +138,10 @@ describe('sonar client and local analyzer', () => {
         ),
       )
       .mockResolvedValueOnce(new Response('server error', { status: 503 }))
+      .mockResolvedValueOnce(new Response('server error', { status: 503 }))
+      .mockResolvedValueOnce(new Response('server error', { status: 503 }))
+      .mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
+      .mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
       .mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }));
 
     try {
@@ -147,6 +151,30 @@ describe('sonar client and local analyzer', () => {
 
       await expect(client.fetchQualityGate()).rejects.toThrow(/HTTP 503/);
       await expect(client.fetchQualityGate()).rejects.toThrow(/timed out after 250ms/);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('retries transient network errors and recovers cleanly', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(new Response('bad gateway', { status: 502 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            projectStatus: { status: 'OK', conditions: [] },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    try {
+      const client = new SonarClient({ projectKey: 'monickverma_night-shift', publicProject: true, timeoutMs: 250 });
+      const gate = await client.fetchQualityGate();
+      expect(gate.status).toBe('OK');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     } finally {
       fetchMock.mockRestore();
     }

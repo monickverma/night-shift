@@ -133,4 +133,67 @@ describe('concern-specific mutation check and flake explanation', () => {
     expect(pers.persistentFailures).toBe(true);
     expect(buildFlakeExplanation({ stressRuns: 0, passedRuns: 0, failures: [] }).signals).toContain('inconclusive');
   });
+
+  it('returns inconclusive when tests are missing, baseline fails, or mutant run errors out', () => {
+    const source = 'export function isValid(n: number): boolean { return n >= 1; }\n';
+    const root = makeWorktree({
+      'src/v.ts': source,
+      'tests/v.test.ts': '// test\n',
+    });
+
+    const missingTests = concernMutationCheck({
+      mode: 'live',
+      worktreePath: root,
+      concern: 'missing-tests',
+      targetFile: 'src/v.ts',
+    });
+    expect(missingTests.status).toBe('inconclusive');
+
+    const baselineFail = concernMutationCheck({
+      mode: 'live',
+      worktreePath: root,
+      concern: 'baseline-fail',
+      targetFile: 'src/v.ts',
+      testPatterns: ['tests/v.test.ts'],
+      testRunner: () => ({ passed: false, failed: true, error: 'baseline boom' }),
+    });
+    expect(baselineFail.status).toBe('inconclusive');
+    expect(baselineFail.baselinePassed).toBe(false);
+
+    const toolErr = concernMutationCheck({
+      mode: 'live',
+      worktreePath: root,
+      concern: 'tool-err',
+      targetFile: 'src/v.ts',
+      testPatterns: ['tests/v.test.ts'],
+      testRunner: () => {
+        const mutated = fs.readFileSync(path.join(root, 'src', 'v.ts'), 'utf8');
+        if (mutated !== source) return { passed: false, failed: false, error: 'timeout' };
+        return { passed: true, failed: false };
+      },
+    });
+    expect(toolErr.status).toBe('inconclusive');
+    expect(toolErr.baselinePassed).toBe(true);
+    expect(fs.readFileSync(path.join(root, 'src', 'v.ts'), 'utf8')).toBe(source);
+
+    const demoSurvive = concernMutationCheck({
+      mode: 'demo',
+      worktreePath: makeWorktree({
+        'src/s.ts': 'export function isSlotAvailable(seed = 0.2): boolean {\n  return seed >= 0 || seed <= 1;\n}\n',
+      }),
+      concern: 'demo-survive',
+      targetFile: 'src/s.ts',
+    });
+    expect(demoSurvive.status).toBe('inconclusive');
+
+    const demoNoBoundary = concernMutationCheck({
+      mode: 'demo',
+      worktreePath: makeWorktree({
+        'src/n.ts': 'export const ok = true;\n',
+      }),
+      concern: 'demo-no-boundary',
+      targetFile: 'src/n.ts',
+    });
+    expect(demoNoBoundary.status).toBe('not_applicable');
+  });
 });

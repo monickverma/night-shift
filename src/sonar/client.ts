@@ -200,9 +200,22 @@ export function summarizeSonarMetrics(
   };
 }
 
-const DEFAULT_SONAR_TIMEOUT_MS = 15_000;
+const DEFAULT_SONAR_TIMEOUT_MS = 25_000;
+const SONAR_MAX_RETRIES = 3;
+const SONAR_RETRY_BASE_MS = 500;
 const SONAR_ISSUES_PAGE_SIZE = 100;
 const SONAR_ISSUES_MAX_PAGES = 10;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+function isRetryableNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+  return /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(err.message);
+}
+
+async function delayMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export class SonarClient {
   private readonly hostUrl: string;
@@ -234,25 +247,39 @@ export class SonarClient {
   }
 
   private async fetchJson<T>(url: URL, label: string): Promise<T> {
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        headers: buildAuthHeaders(this.token),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      if (name === 'TimeoutError' || name === 'AbortError') {
-        throw new Error(`SonarQube API ${label} request timed out after ${this.timeoutMs}ms`);
+    let lastError: Error | undefined;
+    for (let attempt = 1; attempt <= SONAR_MAX_RETRIES; attempt += 1) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          headers: buildAuthHeaders(this.token),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        lastError =
+          name === 'TimeoutError' || name === 'AbortError'
+            ? new Error(`SonarQube API ${label} request timed out after ${this.timeoutMs}ms`)
+            : new Error(
+                `SonarQube API ${label} request failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
+        if (attempt < SONAR_MAX_RETRIES && isRetryableNetworkError(err)) {
+          await delayMs(SONAR_RETRY_BASE_MS * 2 ** (attempt - 1));
+          continue;
+        }
+        throw lastError;
       }
-      throw new Error(
-        `SonarQube API ${label} request failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (!response.ok) {
+        lastError = new Error(`SonarQube API ${label} request failed with HTTP ${response.status}`);
+        if (attempt < SONAR_MAX_RETRIES && RETRYABLE_HTTP_STATUSES.has(response.status)) {
+          await delayMs(SONAR_RETRY_BASE_MS * 2 ** (attempt - 1));
+          continue;
+        }
+        throw lastError;
+      }
+      return (await response.json()) as T;
     }
-    if (!response.ok) {
-      throw new Error(`SonarQube API ${label} request failed with HTTP ${response.status}`);
-    }
-    return (await response.json()) as T;
+    throw lastError ?? new Error(`SonarQube API ${label} request failed after ${SONAR_MAX_RETRIES} attempts`);
   }
 
   private async fetchIssuesPage(page: number): Promise<SonarApiIssuesResponse> {

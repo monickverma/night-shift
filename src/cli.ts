@@ -308,6 +308,12 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
   if (!Number.isFinite(intervalMinutes) || intervalMinutes <= 0) {
     throw new Error(`Invalid --interval-minutes value: must be a positive finite number.`);
   }
+  const repoRootArg = getArgValue(args, '--repo-root');
+  const targetArg = getArgValue(args, '--target');
+  const deliverMode = getArgValue(args, '--deliver-mode') ?? 'final';
+  if (deliverMode !== 'final' && deliverMode !== 'cycle' && deliverMode !== 'off') {
+    throw new Error(`Invalid --deliver-mode "${deliverMode}". Supported: final, cycle, off.`);
+  }
   const hasLiveCreds = Boolean(
     process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || process.env.SONAR_TOKEN,
   );
@@ -317,10 +323,11 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
 
   logger.info(
     'overnight_schedule_start',
-    `Starting unattended Night Shift run for ${durationHours}h (cycle every ${intervalMinutes}m, mode=${mode})`,
+    `Starting unattended Night Shift run for ${durationHours}h (cycle every ${intervalMinutes}m, mode=${mode}, deliverMode=${deliverMode}${repoRootArg ? `, repoRoot=${repoRootArg}` : ''})`,
   );
 
   let cycle = 0;
+  let lastState: ShiftState | undefined;
   while (Date.now() < endAtMs) {
     if (isKillSwitchActive(config.authority.killSwitchPath)) {
       logger.warn('overnight_halted', 'Kill switch active — stopping overnight loop gracefully.');
@@ -331,15 +338,24 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
     logger.info('overnight_cycle_start', `Starting overnight cycle #${cycle} (${shiftId})`);
     try {
       const executionMode = parseExecutionModeFlag(args);
-      const bundle = await runNightShift({ shiftId, mode, executionMode });
+      const bundle = await runNightShift({
+        shiftId,
+        mode,
+        executionMode,
+        ...(repoRootArg ? { repoRoot: path.resolve(repoRootArg) } : {}),
+        ...(targetArg ? { targetDir: path.resolve(targetArg) } : {}),
+      });
+      lastState = bundle.state;
       generateMorningBriefing(bundle.state, config.reporting.outputDir);
-      try {
-        await maybeDeliverBriefing(bundle.state, config, args);
-      } catch (deliveryErr) {
-        logger.warn(
-          'overnight_delivery_error',
-          `Morning report delivery failed in cycle #${cycle}: ${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}`,
-        );
+      if (deliverMode === 'cycle') {
+        try {
+          await maybeDeliverBriefing(bundle.state, config, args);
+        } catch (deliveryErr) {
+          logger.warn(
+            'overnight_delivery_error',
+            `Morning report delivery failed in cycle #${cycle}: ${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}`,
+          );
+        }
       }
       logger.info(
         'overnight_cycle_done',
@@ -355,6 +371,17 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
     const waitMs = Math.min(intervalMinutes * 60_000, Math.max(0, endAtMs - Date.now()));
     if (waitMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+
+  if (deliverMode === 'final' && lastState) {
+    try {
+      await maybeDeliverBriefing(lastState, config, args);
+    } catch (deliveryErr) {
+      logger.warn(
+        'overnight_delivery_error',
+        `Final Morning Report delivery failed: ${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}`,
+      );
     }
   }
 
@@ -479,10 +506,12 @@ async function main(): Promise<void> {
   switch (cmd) {
     case 'run': {
       const mode = args.includes('--demo') ? 'demo' : 'live';
+      const repoRootArg = getArgValue(args, '--repo-root');
       const bundle = await runNightShift({
         mode,
         executionMode: parseExecutionModeFlag(args),
         shiftId: getArgValue(args, '--shift-id'),
+        ...(repoRootArg ? { repoRoot: path.resolve(repoRootArg) } : {}),
         targetDir: getArgValue(args, '--target'),
         crashAfterStep: getArgValue(args, '--crash-after-step'),
       });

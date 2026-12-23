@@ -128,7 +128,7 @@ function collectProtectedPaths(resolvedRoot: string): string[] {
     // Missing package.json — skip.
   }
 
-  return [...new Set(result)].sort();
+  return [...new Set(result)].sort((a, b) => a.localeCompare(b));
 }
 
 function hashPackageJsonScripts(filePath: string): string {
@@ -144,7 +144,7 @@ function hashPackageJsonScripts(filePath: string): string {
     }
     const scripts = (rawScripts as Record<string, unknown> | undefined) ?? {};
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(scripts).sort()) {
+    for (const key of Object.keys(scripts).sort((a, b) => a.localeCompare(b))) {
       sorted[key] = scripts[key];
     }
     return sha256(JSON.stringify(sorted));

@@ -62,17 +62,44 @@ export function matchesIssuePr(
   return titleRe.test(pr.title) || hashRe.test(pr.title);
 }
 
+function sleepSync(ms: number): void {
+  const buffer = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(buffer), 0, 0, ms);
+}
+
+const GH_MAX_ATTEMPTS = 3;
+const GH_TIMEOUT_MS = 20_000;
+
+function runGhWithRetry(args: readonly string[], cwd: string): string {
+  const ghExecutable = resolveSystemBinary('gh');
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= GH_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      return execFileSync(ghExecutable, [...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: GH_TIMEOUT_MS,
+      });
+    } catch (err) {
+      lastErr = err;
+      if (attempt < GH_MAX_ATTEMPTS) {
+        sleepSync(500 * 2 ** (attempt - 1));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 export function checkExistingPrForIssue(
   issueNumber: number,
   repoRoot: string,
   logger?: ShiftLogger,
 ): PrThrottleCheck {
   try {
-    const ghExecutable = resolveSystemBinary('gh');
-    const raw = execFileSync(
-      ghExecutable,
+    const raw = runGhWithRetry(
       ['pr', 'list', '--state', 'open', '--json', 'number,url,title,headRefName', '--limit', '50'],
-      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 },
+      repoRoot,
     );
     const items = JSON.parse(raw) as { number: number; url: string; title: string; headRefName?: string }[];
     const match = items.find((pr) => matchesIssuePr(pr, issueNumber));
@@ -115,11 +142,9 @@ export function parseGitHubIssuesJson(rawJson: string): GitHubIssueItem[] {
 
 function loadLiveGitHubIssues(repoRoot: string, logger?: ShiftLogger): GitHubIssueItem[] {
   try {
-    const ghExecutable = resolveSystemBinary('gh');
-    const raw = execFileSync(
-      ghExecutable,
+    const raw = runGhWithRetry(
       ['issue', 'list', '--label', 'night-shift', '--state', 'open', '--json', 'number,title,body,labels'],
-      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      repoRoot,
     );
     return parseGitHubIssuesJson(raw);
   } catch (err) {
@@ -411,7 +436,15 @@ async function processSingleIssue(
       }
     }
 
-    const testsPassed = ctx.mode === 'demo' || runLiveVitestStressCheck(worktreePath, 1).passedRuns === 1;
+    const vitestCheck =
+      ctx.mode === 'demo' ? { totalRuns: 1, passedRuns: 1, lastError: undefined } : runLiveVitestStressCheck(worktreePath, 1);
+    const testsPassed = vitestCheck.passedRuns === vitestCheck.totalRuns;
+    if (!testsPassed && vitestCheck.lastError) {
+      ctx.logger.warn('issue_vitest_failed', `Live Vitest verification failed for #${issue.number}: ${vitestCheck.lastError.slice(0, 600)}`, {
+        lane: 'issue-to-pr',
+        taskId,
+      });
+    }
     const diffPreview = ctx.mode === 'live' ? getReviewDiff(worktreePath) : authority.upfrontAnswer
       ? `--- a/demo-target/src/billing.ts\n+++ b/demo-target/src/billing.ts\n+ // Implemented per upfront Shift Authority Contract spec: ${authority.upfrontAnswer}\n+ export function settleCurrency(amount: number, currency: 'USD' | 'EUR' | 'JPY' | 'INR'): number { return Number(amount.toFixed(2)); }`
       : `--- a/demo-target/src/billing.ts\n+++ b/demo-target/src/billing.ts\n- return subtotal - (subtotal * discountPercent) / 100;\n+ if (discountPercent < 0 || discountPercent > 100) { throw new RangeError('Invalid discountPercent'); }\n+ return Number((subtotal - (subtotal * discountPercent) / 100).toFixed(2));`;
@@ -467,7 +500,11 @@ async function processSingleIssue(
         durationMs: Date.now() - startMs,
         estimatedCostUsd: 0.12,
         summary: `Refused to open draft PR for #${issue.number}.`,
-        failureReason: !browserVerify.passed ? browserVerify.detail : reviewLoop.rejectionSummary,
+        failureReason: !browserVerify.passed
+          ? browserVerify.detail
+          : (!testsPassed && vitestCheck.lastError)
+            ? `${reviewLoop.rejectionSummary ?? 'Test suite failed.'} | Vitest: ${vitestCheck.lastError.slice(0, 400)}`
+            : reviewLoop.rejectionSummary,
         humanActionRequired: `Inspect verification & reviewer feedback for #${issue.number} before opening a PR.`,
         diffPreview,
         testsPassed,

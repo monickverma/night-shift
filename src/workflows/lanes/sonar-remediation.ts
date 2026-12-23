@@ -300,9 +300,24 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
   });
 
   try {
-    const targetRel = createdWorktree
+    const fallbackRel = createdWorktree
       ? path.relative(ctx.repoRoot, path.join(ctx.targetDir, 'src', 'auth.ts'))
       : path.join('src', 'auth.ts');
+    const derivedComponent = tpIssues[0]?.component ?? '';
+    const projectPrefix = `${ctx.sonarClient.getProjectKey()}:`;
+    const strippedComponent = derivedComponent.startsWith(projectPrefix)
+      ? derivedComponent.slice(projectPrefix.length)
+      : derivedComponent;
+    const candidateRel =
+      ctx.mode === 'live' && strippedComponent.length > 0 && !path.isAbsolute(strippedComponent)
+        ? strippedComponent.replaceAll('/', path.sep)
+        : fallbackRel;
+    const candidateAbs = path.resolve(worktreePath, candidateRel);
+    const escapesWorktree = path.relative(worktreePath, candidateAbs).startsWith('..');
+    const targetRel =
+      !escapesWorktree && fs.existsSync(candidateAbs)
+        ? candidateRel
+        : fallbackRel;
     const sandboxTarget = path.join(worktreePath, targetRel);
     const readRes = harness.readFile(targetRel, { iteration: 1, actor: 'builder' });
     if (!readRes.allowed) throw new Error(readRes.interception?.reason ?? 'Denied worker target');

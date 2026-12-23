@@ -27,7 +27,8 @@
   let hooksPage = 0;
   let checkpointsPage = 0;
 
-  let focusMode = { panel: null, mode: null }; // panel: 'inspector' | 'terminal', mode: 'dock' | 'full'
+  /** @type {{ panel: string, mode: string }} */
+  let focusMode = { panel: '', mode: '' }; // panel: 'inspector' | 'terminal', mode: 'dock' | 'full'
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -402,7 +403,7 @@
       node?.classList.remove('focus-panel-docked', 'focus-panel-full');
     }
     document.body.classList.remove('focus-dock-active', 'focus-full-active');
-    focusMode = { panel: null, mode: null };
+    focusMode = { panel: '', mode: '' };
     syncFocusButtons();
   }
 
@@ -1176,8 +1177,10 @@
 
   async function fetchThreadDetail(taskId) {
     if (!taskId || viewingShiftId) return;
+    const rawId = String(taskId);
+    if (!/^[a-zA-Z0-9._-]+$/.test(rawId)) return;
     try {
-      const res = await fetch(`/api/threads/${encodeURIComponent(taskId)}`);
+      const res = await fetch(`/api/threads/${encodeURIComponent(rawId)}`);
       if (!res.ok) return;
       const detail = await res.json();
       if (detail.task?.taskId === selectedTaskId) {
