@@ -29,6 +29,7 @@ export interface SonarClientConfig {
   readonly projectKey?: string;
   readonly organization?: string;
   readonly timeoutMs?: number;
+  readonly publicProject?: boolean;
 }
 
 interface SonarApiIssuesResponse {
@@ -59,11 +60,21 @@ interface SonarApiGateResponse {
   };
 }
 
-function buildAuthHeaders(token: string): Record<string, string> {
-  return {
-    Authorization: `Basic ${Buffer.from(`${token}:`).toString('base64')}`,
-    Accept: 'application/json',
+interface SonarApiMeasuresResponse {
+  readonly component?: {
+    readonly measures?: readonly {
+      readonly metric: string;
+      readonly value?: string;
+    }[];
   };
+}
+
+function buildAuthHeaders(token: string): Record<string, string> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (token.trim().length > 0) {
+    headers.Authorization = `Basic ${Buffer.from(`${token}:`).toString('base64')}`;
+  }
+  return headers;
 }
 
 function collectSourceFiles(targetDir: string): string[] {
@@ -73,7 +84,7 @@ function collectSourceFiles(targetDir: string): string[] {
   const results: string[] = [];
   const entries = fs.readdirSync(targetDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') {
+    if (['node_modules', 'dist', '.git', '.nightshift', '.omega', 'coverage'].includes(entry.name)) {
       continue;
     }
     const fullPath = path.join(targetDir, entry.name);
@@ -189,9 +200,22 @@ export function summarizeSonarMetrics(
   };
 }
 
-const DEFAULT_SONAR_TIMEOUT_MS = 15_000;
+const DEFAULT_SONAR_TIMEOUT_MS = 25_000;
+const SONAR_MAX_RETRIES = 3;
+const SONAR_RETRY_BASE_MS = 500;
 const SONAR_ISSUES_PAGE_SIZE = 100;
 const SONAR_ISSUES_MAX_PAGES = 10;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+function isRetryableNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+  return /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(err.message);
+}
+
+async function delayMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export class SonarClient {
   private readonly hostUrl: string;
@@ -199,6 +223,7 @@ export class SonarClient {
   private readonly projectKey: string;
   private readonly organization: string;
   private readonly timeoutMs: number;
+  private readonly publicProject: boolean;
 
   constructor(config: SonarClientConfig = {}) {
     this.hostUrl = (config.hostUrl ?? process.env.SONAR_HOST_URL ?? 'https://sonarcloud.io').replace(/\/$/, '');
@@ -206,38 +231,63 @@ export class SonarClient {
     this.projectKey = config.projectKey ?? process.env.SONAR_PROJECT_KEY ?? 'monickverma_night-shift';
     this.organization = config.organization ?? process.env.SONAR_ORGANIZATION ?? 'monickverma';
     this.timeoutMs = config.timeoutMs ?? DEFAULT_SONAR_TIMEOUT_MS;
+    this.publicProject = config.publicProject ?? false;
   }
 
   hasLiveCredentials(): boolean {
     return this.token.trim().length > 0;
   }
 
+  hasCloudAccess(): boolean {
+    return this.hasLiveCredentials() || this.publicProject;
+  }
+
+  getProjectKey(): string {
+    return this.projectKey;
+  }
+
   private async fetchJson<T>(url: URL, label: string): Promise<T> {
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        headers: buildAuthHeaders(this.token),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      if (name === 'TimeoutError' || name === 'AbortError') {
-        throw new Error(`SonarQube API ${label} request timed out after ${this.timeoutMs}ms`);
+    let lastError: Error | undefined;
+    for (let attempt = 1; attempt <= SONAR_MAX_RETRIES; attempt += 1) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          headers: buildAuthHeaders(this.token),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        lastError =
+          name === 'TimeoutError' || name === 'AbortError'
+            ? new Error(`SonarQube API ${label} request timed out after ${this.timeoutMs}ms`)
+            : new Error(
+                `SonarQube API ${label} request failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
+        if (attempt < SONAR_MAX_RETRIES && isRetryableNetworkError(err)) {
+          await delayMs(SONAR_RETRY_BASE_MS * 2 ** (attempt - 1));
+          continue;
+        }
+        throw lastError;
       }
-      throw new Error(
-        `SonarQube API ${label} request failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (!response.ok) {
+        lastError = new Error(`SonarQube API ${label} request failed with HTTP ${response.status}`);
+        if (attempt < SONAR_MAX_RETRIES && RETRYABLE_HTTP_STATUSES.has(response.status)) {
+          await delayMs(SONAR_RETRY_BASE_MS * 2 ** (attempt - 1));
+          continue;
+        }
+        throw lastError;
+      }
+      return (await response.json()) as T;
     }
-    if (!response.ok) {
-      throw new Error(`SonarQube API ${label} request failed with HTTP ${response.status}`);
-    }
-    return (await response.json()) as T;
+    throw lastError ?? new Error(`SonarQube API ${label} request failed after ${SONAR_MAX_RETRIES} attempts`);
   }
 
   private async fetchIssuesPage(page: number): Promise<SonarApiIssuesResponse> {
     const url = new URL(`${this.hostUrl}/api/issues/search`);
     url.searchParams.set('componentKeys', this.projectKey);
-    url.searchParams.set('organization', this.organization);
+    if (this.hasLiveCredentials() && this.organization) {
+      url.searchParams.set('organization', this.organization);
+    }
     url.searchParams.set('resolved', 'false');
     url.searchParams.set('ps', String(SONAR_ISSUES_PAGE_SIZE));
     url.searchParams.set('p', String(page));
@@ -245,7 +295,7 @@ export class SonarClient {
   }
 
   async fetchIssues(targetDir?: string): Promise<SonarIssue[]> {
-    if (!this.hasLiveCredentials()) {
+    if (!this.hasCloudAccess()) {
       return targetDir ? scanLocalSonarIssues(targetDir) : [];
     }
 
@@ -272,8 +322,43 @@ export class SonarClient {
     return collected;
   }
 
+  async fetchMetrics(qualityGate?: QualityGateStatus): Promise<SonarMetricsSnapshot> {
+    const url = new URL(`${this.hostUrl}/api/measures/component`);
+    url.searchParams.set('component', this.projectKey);
+    url.searchParams.set(
+      'metricKeys',
+      'coverage,bugs,vulnerabilities,security_hotspots,code_smells',
+    );
+    const payload = await this.fetchJson<SonarApiMeasuresResponse>(url, 'measures');
+    const byKey = new Map<string, number>();
+    for (const m of payload.component?.measures ?? []) {
+      const parsed = Number.parseFloat(m.value ?? '');
+      if (Number.isFinite(parsed)) byKey.set(m.metric, parsed);
+    }
+    const coveragePercent = byKey.has('coverage')
+      ? Math.min(100, Math.max(0, Number(byKey.get('coverage')!.toFixed(2))))
+      : 0;
+    const bugs = byKey.get('bugs') ?? 0;
+    const vulnerabilities = byKey.get('vulnerabilities') ?? 0;
+    const securityHotspots = byKey.get('security_hotspots') ?? 0;
+    const codeSmells = byKey.get('code_smells') ?? 0;
+    const resolvedGate: QualityGateStatus =
+      qualityGate ??
+      (bugs === 0 && vulnerabilities === 0 && securityHotspots === 0 && coveragePercent >= 80
+        ? 'OK'
+        : 'ERROR');
+    return {
+      bugs,
+      vulnerabilities,
+      securityHotspots,
+      codeSmells,
+      coveragePercent,
+      qualityGate: resolvedGate,
+    };
+  }
+
   async fetchQualityGate(targetDir?: string, coveragePercent = 85): Promise<SonarQualityGateResult> {
-    if (!this.hasLiveCredentials()) {
+    if (!this.hasCloudAccess()) {
       const localIssues = targetDir ? scanLocalSonarIssues(targetDir) : [];
       const snapshot = summarizeSonarMetrics(localIssues, coveragePercent);
       return {

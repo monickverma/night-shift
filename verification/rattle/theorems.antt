@@ -7,6 +7,8 @@
 --   4. src/workflows/orchestrator.ts — Theorem 4: Crash-Recovery Exact-Once Idempotency
 --   5. src/config.ts & lanes/*.ts    — Theorem 5: Admission Gate Soundness
 --   6. src/config.ts & orchestrator  — Theorem 6: Budget & Iteration Termination
+--   7. src/workflows/review-loop.ts  — Theorem 7: Independent Multi-Agent Review Non-Circularity
+--   8. src/workflows/authority-contract.ts — Theorem 8: Pre-Shift Authority Contract & Morning Queue Routing
 
 -- ============================================================================
 -- Section 0: Constructive Cubical Core (Paths, Booleans, Naturals, Lists)
@@ -579,3 +581,168 @@ pub theorem6_budget_and_iteration_termination :
 theorem6_budget_and_iteration_termination s cost hbounds =
   (step_bounds_split s cost (canStep s cost) refl hbounds,
    λ hcan. step_measure_split s cost (canStep s cost) refl hcan)
+
+-- ============================================================================
+-- Section 6: Independent Multi-Agent Review Non-Circularity (src/workflows/review-loop.ts)
+--   Theorem 7: No PR is admitted unless an independent reviewer (builderId ≢ reviewerId)
+--              returns REVIEW_APPROVED within bounded rounds with green tests and QG_OK.
+-- ============================================================================
+
+abbrev pub eqb : Nat → Nat → Bool
+eqb zero zero = true
+eqb zero (suc _) = false
+eqb (suc _) zero = false
+eqb (suc m) (suc n) = eqb m n
+
+abbrev natCode : Nat → Nat → Type 0
+natCode zero zero = Unit
+natCode zero (suc _) = ⊥
+natCode (suc _) zero = ⊥
+natCode (suc m) (suc n) = natCode m n
+
+pub natCode_refl : (n : Nat) → natCode n n
+natCode_refl zero = tt
+natCode_refl (suc n) = natCode_refl n
+
+pub eqb_false_no_code : (m n : Nat) → eqb m n ≡ false → natCode m n → ⊥
+eqb_false_no_code zero zero h _ = true≢false h
+eqb_false_no_code zero (suc _) _ c = c
+eqb_false_no_code (suc _) zero _ c = c
+eqb_false_no_code (suc m) (suc n) h c = eqb_false_no_code m n h c
+
+pub eqb_false_implies_neq : (m n : Nat) → eqb m n ≡ false → m ≢ n
+eqb_false_implies_neq m n h eq = eqb_false_no_code m n h (subst (λ x. natCode m x) eq (natCode_refl m))
+
+pub data ReviewVerdict : Type 0 where
+  REVIEW_APPROVED : ReviewVerdict
+  REVIEW_CHANGES_REQUESTED : ReviewVerdict
+
+abbrev pub isReviewApproved : ReviewVerdict → Bool
+isReviewApproved REVIEW_APPROVED = true
+isReviewApproved REVIEW_CHANGES_REQUESTED = false
+
+pub isReviewApproved_true : (v : ReviewVerdict) → isReviewApproved v ≡ true → v ≡ REVIEW_APPROVED
+isReviewApproved_true REVIEW_APPROVED _ = refl
+isReviewApproved_true REVIEW_CHANGES_REQUESTED h = absurd (false≢true h)
+
+pub record ReviewGateInput : Type 0 where
+  pub builderId : Nat
+  pub reviewerId : Nat
+  pub verdict : ReviewVerdict
+  pub reviewRound : Nat
+  pub maxReviewRounds : Nat
+  pub testsPassed : Bool
+  pub qualityGate : QualityGate
+
+abbrev pub admittedAfterIndependentReview : ReviewGateInput → Bool
+admittedAfterIndependentReview inp =
+  not (eqb inp.builderId inp.reviewerId)
+  && (isReviewApproved inp.verdict
+      && (ltb zero inp.reviewRound
+          && (leb inp.reviewRound inp.maxReviewRounds
+              && (inp.testsPassed && isQualityGateOk inp.qualityGate))))
+
+-- THEOREM 7: Independent Multi-Agent Review Non-Circularity
+-- Any PR passing `admittedAfterIndependentReview` MUST satisfy:
+--   1. `builderId ≢ reviewerId` (strictly eliminates AI self-approval circularity),
+--   2. `verdict ≡ REVIEW_APPROVED`,
+--   3. `0 < reviewRound` and `reviewRound ≤ maxReviewRounds`,
+--   4. `testsPassed ≡ true` and `qualityGate ≡ QG_OK`.
+pub theorem7_independent_review_soundness :
+    (inp : ReviewGateInput)
+    → admittedAfterIndependentReview inp ≡ true
+    → (inp.builderId ≢ inp.reviewerId)
+      × (inp.verdict ≡ REVIEW_APPROVED)
+      × (zero < inp.reviewRound)
+      × (inp.reviewRound ≤ inp.maxReviewRounds)
+      × (inp.testsPassed ≡ true)
+      × (inp.qualityGate ≡ QG_OK)
+theorem7_independent_review_soundness inp h =
+  let p1 = and_true_both (not (eqb inp.builderId inp.reviewerId)) _ h in
+  let p2 = and_true_both (isReviewApproved inp.verdict) _ p1.1 in
+  let p3 = and_true_both (ltb zero inp.reviewRound) _ p2.1 in
+  let p4 = and_true_both (leb inp.reviewRound inp.maxReviewRounds) _ p3.1 in
+  let p5 = and_true_both inp.testsPassed (isQualityGateOk inp.qualityGate) p4.1 in
+  (eqb_false_implies_neq inp.builderId inp.reviewerId (not_true_implies_false (eqb inp.builderId inp.reviewerId) p1.0),
+   isReviewApproved_true inp.verdict p2.0,
+   lt_of_ltb_true zero inp.reviewRound p3.0,
+   le_of_leb_true inp.reviewRound inp.maxReviewRounds p4.0,
+   p5.0,
+   isQualityGateOk_true inp.qualityGate p5.1)
+
+-- ============================================================================
+-- Section 7: Pre-Shift Authority Contract & Morning Queue Routing
+--   (src/workflows/authority-contract.ts & src/report/morning-decisions.ts)
+--   Theorem 8: Autonomous execution requires a locked upfront contract, spend within
+--              authority budget, reversible-only boundaries, and zero unapproved guessing;
+--              ambiguous tasks without upfront approval always route to Morning Decisions.
+-- ============================================================================
+
+pub record AuthorityDispatchInput : Type 0 where
+  pub contractLocked : Bool
+  pub spend : Nat
+  pub taskCost : Nat
+  pub authorityBudget : Nat
+  pub reversibleOnly : Bool
+  pub requiresHumanDecision : Bool
+  pub upfrontDecisionProvided : Bool
+
+pub record AuthorityDispatchDecision : Type 0 where
+  pub executedAutonomously : Bool
+  pub routedToMorningQueue : Bool
+
+abbrev pub needsMorningDecision : AuthorityDispatchInput → Bool
+needsMorningDecision inp = inp.requiresHumanDecision && not inp.upfrontDecisionProvided
+
+abbrev pub evaluateAuthorityDispatch : AuthorityDispatchInput → AuthorityDispatchDecision
+evaluateAuthorityDispatch inp =
+  record {
+    executedAutonomously =
+      inp.contractLocked
+      && (leb (inp.spend + inp.taskCost) inp.authorityBudget
+          && (inp.reversibleOnly && not (needsMorningDecision inp)));
+    routedToMorningQueue = needsMorningDecision inp
+  }
+
+pub and_false_right_of_false : (a b : Bool) → b ≡ false → (a && b) ≡ false
+and_false_right_of_false true b hb = hb
+and_false_right_of_false false _ _ = refl
+
+-- THEOREM 8: Pre-Shift Authority Contract & Honest Morning Decision Routing
+-- 1. If an action executes autonomously (`executedAutonomously ≡ true`), then:
+--      - `contractLocked ≡ true`,
+--      - `(spend + taskCost) ≤ authorityBudget`,
+--      - `reversibleOnly ≡ true`,
+--      - `routedToMorningQueue ≡ false`.
+-- 2. If a task requires a human decision and no upfront decision was provided, then:
+--      - `executedAutonomously ≡ false` (never silently guesses overnight),
+--      - `routedToMorningQueue ≡ true` (always surfaces in the 1-line Morning Decision Queue).
+pub theorem8_authority_contract_soundness :
+    (inp : AuthorityDispatchInput)
+    → ((evaluateAuthorityDispatch inp).executedAutonomously ≡ true
+        → (inp.contractLocked ≡ true)
+          × ((inp.spend + inp.taskCost) ≤ inp.authorityBudget)
+          × (inp.reversibleOnly ≡ true)
+          × ((evaluateAuthorityDispatch inp).routedToMorningQueue ≡ false))
+      × (inp.requiresHumanDecision ≡ true
+          → inp.upfrontDecisionProvided ≡ false
+          → ((evaluateAuthorityDispatch inp).executedAutonomously ≡ false)
+            × ((evaluateAuthorityDispatch inp).routedToMorningQueue ≡ true))
+theorem8_authority_contract_soundness inp =
+  (λ hexec.
+    let p1 = and_true_both inp.contractLocked _ hexec in
+    let p2 = and_true_both (leb (inp.spend + inp.taskCost) inp.authorityBudget) _ p1.1 in
+    let p3 = and_true_both inp.reversibleOnly (not (needsMorningDecision inp)) p2.1 in
+    (p1.0,
+     le_of_leb_true (inp.spend + inp.taskCost) inp.authorityBudget p2.0,
+     p3.0,
+     not_true_implies_false (needsMorningDecision inp) p3.1),
+   λ hreq hno.
+    let hnot : not inp.upfrontDecisionProvided ≡ true = ap not hno in
+    let hneeds : needsMorningDecision inp ≡ true =
+      subst (λ x. (x && not inp.upfrontDecisionProvided) ≡ true) (sym hreq) hnot in
+    let hnotNeeds : not (needsMorningDecision inp) ≡ false = ap not hneeds in
+    let r1 = and_false_right_of_false inp.reversibleOnly (not (needsMorningDecision inp)) hnotNeeds in
+    let r2 = and_false_right_of_false (leb (inp.spend + inp.taskCost) inp.authorityBudget) _ r1 in
+    let r3 = and_false_right_of_false inp.contractLocked _ r2 in
+    (r3, hneeds))

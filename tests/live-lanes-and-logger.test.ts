@@ -219,7 +219,18 @@ describe('live lane parsers and ShiftLogger', () => {
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-live-gate-'));
     const wtDir = path.join(dir, 'fake-wt');
-    fs.mkdirSync(wtDir, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'src', 'auth.ts'),
+      "import crypto from 'node:crypto';\nexport function hashPw(p: string) {\n  return crypto.createHash('md5').update(p).digest('hex');\n}\n",
+      'utf8',
+    );
+    fs.mkdirSync(path.join(wtDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(wtDir, 'src', 'auth.ts'),
+      "import crypto from 'node:crypto';\nexport function hashPw(p: string) {\n  return crypto.createHash('md5').update(p).digest('hex');\n}\n",
+      'utf8',
+    );
     const logger = new ShiftLogger(path.join(dir, 'shift.log'));
 
     vi.spyOn(worktreeMod, 'createWorktree').mockImplementation((lane, taskId) => ({

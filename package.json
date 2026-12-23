@@ -10,10 +10,12 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "nightshift": "tsx src/cli.ts",
+    "kickoff": "tsx src/cli.ts kickoff",
     "demo": "tsx src/cli.ts demo",
     "pull-the-plug": "tsx src/cli.ts pull-the-plug",
     "dashboard": "tsx src/cli.ts dashboard",
     "report": "tsx src/cli.ts report",
+    "decide": "tsx src/cli.ts decide",
     "deliver": "tsx src/cli.ts deliver",
     "overnight": "tsx src/cli.ts overnight",
     "verify-proofs": "tsx src/cli.ts verify-proofs"

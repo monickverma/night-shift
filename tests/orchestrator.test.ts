@@ -44,6 +44,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     const logPath = path.join(tempDir, 'night-shift.log');
 
     const bundle = await runNightShift({
+      repoRoot: tempDir,
+      targetDir: path.resolve('demo-target'),
       mode: 'demo',
       shiftId: 'shift-test-full',
       checkpointDir,
@@ -121,6 +123,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
 
     try {
       const bundle = await runNightShift({
+        repoRoot: tempDir,
+        targetDir: path.resolve('demo-target'),
         mode: 'demo',
         executionMode: 'parallel',
         shiftId: 'shift-barrier-4',
@@ -149,6 +153,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     const logPath = path.join(tempDir, 'night-shift.log');
 
     const seed = await runNightShift({
+      repoRoot: tempDir,
+      targetDir: path.resolve('demo-target'),
       mode: 'demo',
       executionMode: 'parallel',
       shiftId: 'shift-par-seed',
@@ -208,6 +214,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     });
 
     const resumed = await resumeNightShift(crashId, {
+      repoRoot: tempDir,
+      targetDir: path.resolve('demo-target'),
       mode: 'demo',
       checkpointDir,
       logPath,
@@ -231,6 +239,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
 
     // Run a complete sequential shift first so we can extract the exact Omega checkpoint right after lane-flaky
     const full = await runNightShift({
+      repoRoot: tempDir,
+      targetDir: path.resolve('demo-target'),
       mode: 'demo',
       executionMode: 'sequential',
       shiftId: 'shift-resume-seed',
@@ -267,6 +277,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     expect(loaded?.state.status).toBe('crashed');
 
     const resumed = await resumeNightShift(simulatedCrashId, {
+      repoRoot: tempDir,
+      targetDir: path.resolve('demo-target'),
       mode: 'demo',
       checkpointDir,
       logPath,
@@ -342,6 +354,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     );
 
     const budgetRun = await runNightShift({
+      repoRoot: tempDir,
+      targetDir: path.resolve('demo-target'),
       mode: 'demo',
       shiftId: 'shift-budget-cap',
       configPath: lowBudgetConfigPath,
@@ -351,8 +365,9 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     });
 
     expect(budgetRun.executedStepCounts['lane-sonar']).toBe(1);
-    expect(budgetRun.executedStepCounts['lane-flaky']).toBe(1);
-    // Spend is $0.14 + $0.11 = $0.25 >= $0.20, so Lanes 3 & 4 must NOT launch
+    // The next reservation would bring $0.14 to $0.25, above the $0.20 cap.
+    expect(budgetRun.state.totalCostUsd).toBeLessThanOrEqual(0.2);
+    expect(budgetRun.executedStepCounts['lane-flaky']).toBeUndefined();
     expect(budgetRun.executedStepCounts['lane-deps']).toBeUndefined();
     expect(budgetRun.executedStepCounts['lane-issues']).toBeUndefined();
     const budgetEntries = new ShiftLogger(logPath).readEntries();
@@ -362,6 +377,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     setKillSwitch(true, 'custom kill switch test', customKs);
     try {
       const halted = await runNightShift({
+        repoRoot: tempDir,
+        targetDir: path.resolve('demo-target'),
         mode: 'demo',
         shiftId: 'shift-ks-halted',
         configPath: lowBudgetConfigPath,
@@ -391,6 +408,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
       'utf8',
     );
     const partialRun = await runNightShift({
+      repoRoot: tempDir,
+      targetDir: path.resolve('demo-target'),
       mode: 'demo',
       shiftId: 'shift-disabled-lanes',
       configPath: disabledLaneConfigPath,
@@ -441,6 +460,8 @@ describe('Omega orchestrator, 4 lanes, team memory, and crash recovery', () => {
     try {
       await expect(
         runNightShift({
+          repoRoot: tempDir,
+          targetDir: path.resolve('demo-target'),
           mode: 'demo',
           executionMode: 'parallel',
           shiftId: 'shift-par-crash-inject',

@@ -5,19 +5,23 @@ import {
   toGuardrailRuleId,
   type GuardrailRuleId,
 } from '../verification/verified-kernel.js';
+import { oracleGuardCheck } from './oracle.js';
 
 export type { GuardrailRuleId } from '../verification/verified-kernel.js';
+
+export type ExtendedGuardrailRuleId = GuardrailRuleId | 'IMMUTABLE_ORACLE_GUARD';
 
 export interface GuardrailContext {
   readonly inWorktree?: boolean;
   readonly worktreeRoot?: string;
   readonly targetPath?: string;
   readonly killSwitchPath?: string;
+  readonly baselineOraclePaths?: readonly string[];
 }
 
 export interface GuardrailResult {
   readonly allowed: boolean;
-  readonly ruleId?: GuardrailRuleId;
+  readonly ruleId?: ExtendedGuardrailRuleId;
   readonly reason?: string;
   readonly suggestion?: string;
   readonly checkedAt: string;
@@ -148,7 +152,7 @@ function resolveRealOrAncestor(targetPath: string): string {
     current = parent;
   }
   try {
-    const realBase = fs.realpathSync(current);
+    const realBase = fs.realpathSync.native(current);
     return trailing.length > 0 ? path.join(realBase, ...trailing) : realBase;
   } catch {
     return targetPath;
@@ -165,7 +169,7 @@ export function isInsideDirectory(candidatePath: string, rootDir: string): boole
   );
 }
 
-function block(ruleId: GuardrailRuleId, reason: string, suggestion: string): GuardrailResult {
+function block(ruleId: ExtendedGuardrailRuleId, reason: string, suggestion: string): GuardrailResult {
   return {
     allowed: false,
     ruleId,
@@ -243,7 +247,7 @@ function inspectGitPushFlags(action: string): {
 }
 
 function buildRuleExplanation(
-  ruleId: GuardrailRuleId,
+  ruleId: ExtendedGuardrailRuleId,
   context: GuardrailContext,
   pushFlags: { readonly isForcePush: boolean },
 ): GuardrailResult {
@@ -296,6 +300,12 @@ function buildRuleExplanation(
             'Attempted mutation outside the assigned task git worktree.',
             'Execute edits only inside .nightshift/worktrees/<lane>-<taskId>.',
           );
+    case 'IMMUTABLE_ORACLE_GUARD':
+      return block(
+        ruleId,
+        `Immutable oracle violation: "${context.targetPath ?? 'protected file'}" is protected and cannot be modified during an unattended shift.`,
+        'Create a new separate test file under tests/ instead of altering existing tests, hooks, verification, CI configs, or harnesses.',
+      );
   }
 }
 
@@ -303,11 +313,6 @@ export function evaluateGuardrailHook(action: string, context: GuardrailContext 
   const tokens = tokenizeCommand(action);
   const isDestructiveFs = isDestructiveFsAction(action);
   const pushFlags = inspectGitPushFlags(action);
-  const hasExplicitPathCheck = Boolean(context.worktreeRoot && context.targetPath);
-  const pathEscapes = hasExplicitPathCheck
-    ? !isInsideDirectory(context.targetPath as string, context.worktreeRoot as string)
-    : false;
-  const escapesWorktree = pathEscapes || context.inWorktree === false;
   const inWorktree = isDestructiveFs
     ? Boolean(context.inWorktree) && !targetsPathOutsideWorktree(tokens)
     : context.inWorktree !== false;
@@ -322,12 +327,34 @@ export function evaluateGuardrailHook(action: string, context: GuardrailContext 
     isNightshiftBranch: pushFlags.isNightshiftBranch,
     isSecretAccess: SECRET_ACCESS_PATTERN.test(action),
     isDbDestroy: DB_DESTROY_PATTERN.test(action),
-    escapesWorktree,
+    // The kernel checks confinement last. Resolve symlinks only for actions
+    // that reach this rule, without caching paths across calls.
+    get escapesWorktree() {
+      if (context.inWorktree === false) return true;
+      if (!context.worktreeRoot || !context.targetPath) return false;
+      return !isInsideDirectory(context.targetPath, context.worktreeRoot);
+    },
   });
 
   const ruleId = toGuardrailRuleId(kernelDecision.rule);
   if (!kernelDecision.allowed && ruleId) {
     return buildRuleExplanation(ruleId, context, pushFlags);
+  }
+
+  if (context.worktreeRoot) {
+    const oracle = oracleGuardCheck(
+      action,
+      context.targetPath ?? '',
+      context.worktreeRoot,
+      context.baselineOraclePaths,
+    );
+    if (oracle.protected) {
+      return buildRuleExplanation(
+        'IMMUTABLE_ORACLE_GUARD',
+        { ...context, targetPath: oracle.path },
+        pushFlags,
+      );
+    }
   }
 
   return {

@@ -6,14 +6,15 @@ This directory contains **machine-checked constructive formal proofs** of Night 
 
 | File | Purpose |
 |---|---|
-| `theorems.antt` | Self-contained, axiom-free AnTT formalization and machine-checked proofs of all 6 Night Shift safety theorems (78 admitted declarations, 0 rejected, 0 holes, 0 axioms, 0 native extensions). |
+| `theorems.antt` | Self-contained, axiom-free AnTT formalization and machine-checked proofs of all 8 Night Shift safety theorems (99 admitted declarations, 0 rejected, 0 holes, 0 axioms, 0 native extensions). |
 | `Lib.antt` & `antt-project.json` | Minimal AnTT library manifest (`nightshift`) so `antt check` works out of the box with zero external library mount dependencies. |
-| `nightshift_kernel.rtl` | Authentic Rattle kernel contract specification (`#[total]`, `requires { ... }`, `ensures { ... }`) modeling the Night Shift guardrail, worktree cleanup, crash-recovery, admission gate, and budget step kernel. |
-| `proof-receipt.json` | Machine-verifiable proof receipt recording the exact `anthropics/rattle` commit SHA, compiled `antt` binary version/build ID, exact check command, exit code `0`, SHA-256 of `theorems.antt`, all 6 proved theorem names, and raw `antt` stdout. |
+| `nightshift_kernel.rtl` | Authentic Rattle kernel contract specification (`#[total]`, `requires { ... }`, `ensures { ... }`) modeling the Night Shift guardrail, worktree cleanup, crash-recovery, admission gate, budget step, review and authority rules. |
+| `proof-receipt.json` | Machine-verifiable proof receipt recording the exact `anthropics/rattle` commit SHA, compiled `antt` binary version/build ID, exact check command, exit code `0`, SHA-256 of `theorems.antt`, all 8 proved theorem names, and raw `antt` stdout. |
+| `conformance-witness.json` | Records 2,088 equations across the eight modeled rules and the exact hashes of the checked sources. |
 
 ## Machine-Checked Theorems (`theorems.antt`)
 
-All 6 theorems are proved constructively in pure Cartesian cubical type theory (`trust.clean = true`, `axioms = []`, `holes = 0`, `native_extensions = []`):
+All 8 theorems are proved constructively in pure Cartesian cubical type theory (`trust.clean = true`, `axioms = []`, `holes = 0`, `native_extensions = []`):
 
 1. **`nightshift.theorems.theorem1_kill_switch_dominance`** (`src/hooks/guardrails.ts`):
    `inp.killSwitch ≡ true → (evaluateGuardrail inp).allowed ≡ false × (evaluateGuardrail inp).rule ≡ RULE_KILL_SWITCH_ACTIVE`
@@ -27,6 +28,10 @@ All 6 theorems are proved constructively in pure Cartesian cubical type theory (
    `admittedDraftPr a ≡ true → (a.testsPassed ≡ true) × (a.qualityGate ≡ QG_OK) × (a.autoMerge ≡ false) × (a.openDraftPrOnly ≡ true) × (a.guardrailAllowed ≡ true)`
 6. **`nightshift.theorems.theorem6_budget_and_iteration_termination`** (`src/config.ts`, `src/workflows/orchestrator.ts`):
    Every guarded step preserves `spend ≤ maxBudget` and `iter ≤ maxIters`, and every executed step strictly decreases the bounded termination measure (`remainingSteps (stepShift s cost) < remainingSteps s`).
+7. **`nightshift.theorems.theorem7_independent_review_soundness`** (`src/workflows/review-loop.ts`) requires distinct builder and reviewer identities, an approval within the round limit, passing tests and a green gate for admission.
+8. **`nightshift.theorems.theorem8_authority_contract_soundness`** (`src/workflows/authority-contract.ts`) requires a locked, reversible contract and sufficient budget for autonomous execution. A missing required decision routes the task to the morning queue.
+
+The conformance witness covers a finite input grid. The full set includes all 1,024 Boolean guardrail combinations. The arithmetic domains are bounded for conformance testing.
 
 ## Reproducing the Machine-Checked Proof
 
@@ -46,7 +51,7 @@ source "$HOME/.cargo/env"
 cd ~/.cache/rattle-antt/antt
 cargo build --release -p antt
 
-# 4. Machine-check Night Shift's 6 formal proofs with caching disabled
+# 4. Machine-check Night Shift's 8 formal proofs with caching disabled
 ~/.cache/rattle-antt/antt/target/release/antt check --no-cache /path/to/night-shift/verification/rattle/theorems.antt
 
 # Optional: inspect the full zero-axiom JSON verdict report
@@ -56,5 +61,5 @@ cargo build --release -p antt
 Expected output (exit code `0`):
 
 ```text
-.../verification/rattle/theorems.antt: 78 declaration(s) admitted, 0 rejected, 0 with holes
+.../verification/rattle/theorems.antt: 99 declaration(s) admitted, 0 rejected, 0 with holes
 ```

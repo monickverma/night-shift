@@ -6,6 +6,8 @@
 //   - src/workflows/orchestrator.ts (Theorem 4: Crash-Recovery Exact-Once Idempotency)
 //   - src/config.ts & lanes/*.ts    (Theorem 5: Admission Gate Soundness)
 //   - src/config.ts & orchestrator  (Theorem 6: Budget & Iteration Termination)
+//   - src/workflows/review-loop.ts  (Theorem 7: Independent Multi-Agent Review Non-Circularity)
+//   - src/workflows/authority-contract.ts (Theorem 8: Pre-Shift Authority Contract & Morning Queue Routing)
 
 #![targets("x86_64-linux")]
 
@@ -291,5 +293,103 @@ pub fn advance_budget_step(state: ShiftBudgetState, step_cost_cents: u64) -> Ste
             executed: false,
             next: state,
         }
+    }
+}
+
+#[derive(Copy, Clone, Drop)]
+pub enum ReviewVerdict {
+    Approved,
+    ChangesRequested,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct ReviewGateInput {
+    pub builder_id: u64,
+    pub reviewer_id: u64,
+    pub verdict: ReviewVerdict,
+    pub review_round: u64,
+    pub max_review_rounds: u64,
+    pub tests_passed: bool,
+    pub quality_gate: QualityGate,
+}
+
+/// Evaluates Night Shift's independent multi-agent review gate (`src/workflows/review-loop.ts`).
+/// Enforces Theorem 7 (Independent Multi-Agent Review Non-Circularity): no PR can be admitted
+/// if the builder reviewed its own code (`builder_id == reviewer_id`) or without `ReviewVerdict::Approved`.
+#[total]
+pub fn admit_after_independent_review(inp: ReviewGateInput) -> bool
+    ensures non_circular_review {
+        result ≡ true
+        → inp.verdict ≡ types.Approved
+          × 1 ≤ inp.review_round
+          × inp.review_round ≤ inp.max_review_rounds
+          × inp.tests_passed ≡ true
+          × inp.quality_gate ≡ types.Ok
+    }
+{
+    let independent = inp.builder_id != inp.reviewer_id;
+    let verdict_ok = match inp.verdict {
+        ReviewVerdict::Approved => true,
+        ReviewVerdict::ChangesRequested => false,
+    };
+    let qg_ok = match inp.quality_gate {
+        QualityGate::Ok => true,
+        QualityGate::Warn => false,
+        QualityGate::Error => false,
+    };
+    independent
+        && verdict_ok
+        && inp.review_round > 0
+        && inp.review_round <= inp.max_review_rounds
+        && inp.tests_passed
+        && qg_ok
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct AuthorityDispatchInput {
+    pub contract_locked: bool,
+    pub spend_cents: u64,
+    pub task_cost_cents: u64,
+    pub authority_budget_cents: u64,
+    pub reversible_only: bool,
+    pub requires_human_decision: bool,
+    pub upfront_decision_provided: bool,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct AuthorityDispatchDecision {
+    pub executed_autonomously: bool,
+    pub routed_to_morning_queue: bool,
+}
+
+/// Evaluates Night Shift's pre-shift authority contract (`src/workflows/authority-contract.ts`).
+/// Enforces Theorem 8 (Authority Contract & Honest Morning Decision Routing).
+#[total]
+pub fn evaluate_authority_dispatch(inp: AuthorityDispatchInput) -> AuthorityDispatchDecision
+    requires no_overflow {
+        inp.spend_cents < 1000000000
+        × inp.task_cost_cents < 1000000000
+        × inp.authority_budget_cents < 1000000000
+    }
+    ensures bounded_authority {
+        result.executed_autonomously ≡ true
+        → inp.contract_locked ≡ true
+          × inp.spend_cents + inp.task_cost_cents ≤ inp.authority_budget_cents
+          × inp.reversible_only ≡ true
+          × result.routed_to_morning_queue ≡ false
+    }
+    ensures honest_morning_routing {
+        inp.requires_human_decision ≡ true
+        → inp.upfront_decision_provided ≡ false
+        → result.executed_autonomously ≡ false
+          × result.routed_to_morning_queue ≡ true
+    }
+{
+    let needs_morning = inp.requires_human_decision && !inp.upfront_decision_provided;
+    let within_budget = inp.spend_cents + inp.task_cost_cents <= inp.authority_budget_cents;
+    let can_run = inp.contract_locked && within_budget && inp.reversible_only && !needs_morning;
+    AuthorityDispatchDecision {
+        executed_autonomously: can_run,
+        routed_to_morning_queue: needs_morning,
     }
 }

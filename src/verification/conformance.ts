@@ -6,19 +6,25 @@ import path from 'node:path';
 import { evaluateGuardrailHook, setKillSwitch } from '../hooks/guardrails.js';
 import {
   admissionGateKernel,
+  authorityDispatchKernel,
   budgetStepKernel,
   cleanupWorktreeKernel,
   crashRecoveryKernel,
   crashRecoveryParallelKernel,
   evaluateGuardrailKernel,
+  reviewGateKernel,
   toGuardrailRuleId,
   type AdmissionGateInput,
+  type AuthorityDispatchDecision,
+  type AuthorityDispatchInput,
   type BudgetStepDecision,
   type CleanupWorktreeDecision,
   type CrashRecoveryPlan,
   type KernelGuardrailDecision,
   type KernelGuardrailInput,
   type KernelQualityGate,
+  type KernelReviewVerdict,
+  type ReviewGateInput,
   type SharedGitObject,
   type ShiftBudgetState,
 } from './verified-kernel.js';
@@ -58,6 +64,16 @@ export interface BudgetConformanceVector {
   readonly expected: BudgetStepDecision;
 }
 
+export interface ReviewGateConformanceVector {
+  readonly input: ReviewGateInput;
+  readonly expected: boolean;
+}
+
+export interface AuthorityDispatchConformanceVector {
+  readonly input: AuthorityDispatchInput;
+  readonly expected: AuthorityDispatchDecision;
+}
+
 export interface ConformanceVectorSet {
   readonly guardrail: readonly GuardrailConformanceVector[];
   readonly cleanup: readonly CleanupConformanceVector[];
@@ -65,6 +81,8 @@ export interface ConformanceVectorSet {
   readonly crashRecoveryParallel: readonly CrashRecoveryParallelConformanceVector[];
   readonly admission: readonly AdmissionConformanceVector[];
   readonly budget: readonly BudgetConformanceVector[];
+  readonly reviewGate: readonly ReviewGateConformanceVector[];
+  readonly authorityDispatch: readonly AuthorityDispatchConformanceVector[];
   readonly totalTuples: number;
   readonly vectorDigest: string;
 }
@@ -76,6 +94,8 @@ export interface ConformanceCounts {
   readonly crashRecoveryParallel: number;
   readonly admission: number;
   readonly budget: number;
+  readonly reviewGate: number;
+  readonly authorityDispatch: number;
   readonly total: number;
 }
 
@@ -114,6 +134,8 @@ export interface ConformanceWitnessArtifact {
     readonly crashRecoveryParallel: 'bounded-grid-totalLanes-1..4-out-of-order-bool';
     readonly admission: 'exhaustive-48-all-tuples';
     readonly budget: 'bounded-grid-budget-0-2-4-iters-0..3-cost-0..3';
+    readonly reviewGate: 'bounded-grid-agents-0..1-rounds-0..2-verdicts-qg';
+    readonly authorityDispatch: 'bounded-grid-contract-budget-reversible-morning-routing';
   };
   readonly mismatches: number;
   readonly runtimeHookCheck: RuntimeHookConformanceResult;
@@ -148,6 +170,10 @@ const VERIFIED_KERNEL_REL_PATH = path.join('src', 'verification', 'verified-kern
 const DEFAULT_ANTT_BIN = '/home/kiit/.cache/rattle-antt/antt/target/release/antt';
 const BOOLS: readonly boolean[] = [false, true];
 const QUALITY_GATES: readonly KernelQualityGate[] = ['QG_OK', 'QG_WARN', 'QG_ERROR'];
+const REVIEW_VERDICTS: readonly KernelReviewVerdict[] = [
+  'REVIEW_APPROVED',
+  'REVIEW_CHANGES_REQUESTED',
+];
 
 function sha256File(filePath: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
@@ -280,6 +306,64 @@ function generateBudgetVectors(): BudgetConformanceVector[] {
   return vectors;
 }
 
+function generateReviewGateVectors(): ReviewGateConformanceVector[] {
+  const vectors: ReviewGateConformanceVector[] = [];
+  for (const builderId of [0, 1]) {
+    for (const reviewerId of [0, 1]) {
+      for (const verdict of REVIEW_VERDICTS) {
+        for (const reviewRound of [0, 1, 2]) {
+          for (const maxReviewRounds of [1, 2]) {
+            for (const testsPassed of BOOLS) {
+              for (const qualityGate of QUALITY_GATES) {
+                const input: ReviewGateInput = {
+                  builderId,
+                  reviewerId,
+                  verdict,
+                  reviewRound,
+                  maxReviewRounds,
+                  testsPassed,
+                  qualityGate,
+                };
+                vectors.push({ input, expected: reviewGateKernel(input) });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return vectors;
+}
+
+function generateAuthorityDispatchVectors(): AuthorityDispatchConformanceVector[] {
+  const vectors: AuthorityDispatchConformanceVector[] = [];
+  for (const contractLocked of BOOLS) {
+    for (const spend of [0, 2]) {
+      for (const taskCost of [0, 1, 2]) {
+        for (const authorityBudget of [0, 2, 4]) {
+          for (const reversibleOnly of BOOLS) {
+            for (const requiresHumanDecision of BOOLS) {
+              for (const upfrontDecisionProvided of BOOLS) {
+                const input: AuthorityDispatchInput = {
+                  contractLocked,
+                  spend,
+                  taskCost,
+                  authorityBudget,
+                  reversibleOnly,
+                  requiresHumanDecision,
+                  upfrontDecisionProvided,
+                };
+                vectors.push({ input, expected: authorityDispatchKernel(input) });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return vectors;
+}
+
 export function generateConformanceVectors(): ConformanceVectorSet {
   const guardrail = generateGuardrailVectors();
   const cleanup = generateCleanupVectors();
@@ -287,13 +371,17 @@ export function generateConformanceVectors(): ConformanceVectorSet {
   const crashRecoveryParallel = generateCrashRecoveryParallelVectors();
   const admission = generateAdmissionVectors();
   const budget = generateBudgetVectors();
+  const reviewGate = generateReviewGateVectors();
+  const authorityDispatch = generateAuthorityDispatchVectors();
   const totalTuples =
     guardrail.length +
     cleanup.length +
     crashRecovery.length +
     crashRecoveryParallel.length +
     admission.length +
-    budget.length;
+    budget.length +
+    reviewGate.length +
+    authorityDispatch.length;
 
   const payload = JSON.stringify({
     guardrail,
@@ -302,6 +390,8 @@ export function generateConformanceVectors(): ConformanceVectorSet {
     crashRecoveryParallel,
     admission,
     budget,
+    reviewGate,
+    authorityDispatch,
   });
   return {
     guardrail,
@@ -310,6 +400,8 @@ export function generateConformanceVectors(): ConformanceVectorSet {
     crashRecoveryParallel,
     admission,
     budget,
+    reviewGate,
+    authorityDispatch,
     totalTuples,
     vectorDigest: sha256String(payload),
   };
@@ -409,6 +501,33 @@ function renderBudgetCheck(v: BudgetConformanceVector): string {
   );
 }
 
+function renderReviewGateCheck(v: ReviewGateConformanceVector): string {
+  const inp =
+    `(record { builderId = ${anttNat(v.input.builderId)}; ` +
+    `reviewerId = ${anttNat(v.input.reviewerId)}; ` +
+    `verdict = ${v.input.verdict}; ` +
+    `reviewRound = ${anttNat(v.input.reviewRound)}; ` +
+    `maxReviewRounds = ${anttNat(v.input.maxReviewRounds)}; ` +
+    `testsPassed = ${anttBool(v.input.testsPassed)}; ` +
+    `qualityGate = ${v.input.qualityGate} })`;
+  return `admittedAfterIndependentReview ${inp} ≡ ${anttBool(v.expected)}`;
+}
+
+function renderAuthorityDispatchCheck(v: AuthorityDispatchConformanceVector): string {
+  const inp =
+    `(record { contractLocked = ${anttBool(v.input.contractLocked)}; ` +
+    `spend = ${anttNat(v.input.spend)}; ` +
+    `taskCost = ${anttNat(v.input.taskCost)}; ` +
+    `authorityBudget = ${anttNat(v.input.authorityBudget)}; ` +
+    `reversibleOnly = ${anttBool(v.input.reversibleOnly)}; ` +
+    `requiresHumanDecision = ${anttBool(v.input.requiresHumanDecision)}; ` +
+    `upfrontDecisionProvided = ${anttBool(v.input.upfrontDecisionProvided)} })`;
+  const exp =
+    `(record { executedAutonomously = ${anttBool(v.expected.executedAutonomously)}; ` +
+    `routedToMorningQueue = ${anttBool(v.expected.routedToMorningQueue)} })`;
+  return `evaluateAuthorityDispatch ${inp} ≡ ${exp}`;
+}
+
 function renderReflProofs(count: number): string {
   const items: string[] = [];
   for (let i = 0; i < count; i += 1) {
@@ -448,7 +567,9 @@ export function generateAnTTWitnessSource(vectors: ConformanceVectorSet): string
     '  preCrashRuns, resumeRuns, totalRuns,',
     '  preCrashRunsPar, resumeRunsPar, totalRunsPar,',
     '  QG_OK, QG_WARN, QG_ERROR, admittedDraftPr,',
-    '  remainingSteps, canStep, stepShift',
+    '  remainingSteps, canStep, stepShift,',
+    '  REVIEW_APPROVED, REVIEW_CHANGES_REQUESTED, admittedAfterIndependentReview,',
+    '  evaluateAuthorityDispatch',
     '',
   ].join('\n');
 
@@ -482,8 +603,18 @@ export function generateAnTTWitnessSource(vectors: ConformanceVectorSet): string
     vectors.budget.map(renderBudgetCheck),
     () => renderReflProofs(4),
   );
+  const revBlock = renderGroupProof(
+    'review_gate_witness',
+    vectors.reviewGate.map(renderReviewGateCheck),
+    () => 'refl',
+  );
+  const authBlock = renderGroupProof(
+    'authority_dispatch_witness',
+    vectors.authorityDispatch.map(renderAuthorityDispatchCheck),
+    () => 'refl',
+  );
 
-  return [header, gBlock, '', cBlock, '', rBlock, '', rpBlock, '', aBlock, '', bBlock, ''].join('\n');
+  return [header, gBlock, '', cBlock, '', rBlock, '', rpBlock, '', aBlock, '', bBlock, '', revBlock, '', authBlock, ''].join('\n');
 }
 
 function buildConcreteCommandForGuardrailInput(
@@ -727,6 +858,8 @@ export function writeConformanceWitness(repoRoot: string = process.cwd()): Confo
       crashRecoveryParallel: vectors.crashRecoveryParallel.length,
       admission: vectors.admission.length,
       budget: vectors.budget.length,
+      reviewGate: vectors.reviewGate.length,
+      authorityDispatch: vectors.authorityDispatch.length,
       total: vectors.totalTuples,
     },
     domainCoverage: {
@@ -736,6 +869,8 @@ export function writeConformanceWitness(repoRoot: string = process.cwd()): Confo
       crashRecoveryParallel: 'bounded-grid-totalLanes-1..4-out-of-order-bool',
       admission: 'exhaustive-48-all-tuples',
       budget: 'bounded-grid-budget-0-2-4-iters-0..3-cost-0..3',
+      reviewGate: 'bounded-grid-agents-0..1-rounds-0..2-verdicts-qg',
+      authorityDispatch: 'bounded-grid-contract-budget-reversible-morning-routing',
     },
     mismatches: 0,
     runtimeHookCheck,
@@ -800,27 +935,18 @@ export function verifyProofToRuntimeConformance(
     crashRecoveryParallel: vectors.crashRecoveryParallel.length,
     admission: vectors.admission.length,
     budget: vectors.budget.length,
+    reviewGate: vectors.reviewGate.length,
+    authorityDispatch: vectors.authorityDispatch.length,
     total: vectors.totalTuples,
   };
-  const runtimeHookCheck = verifyRuntimeHookConformance(vectors.guardrail);
+  // An unbound witness cannot certify this source tree. Reject it before
+  // creating the hook fixtures, and report that no live cases were run.
+  let runtimeHookCheck: RuntimeHookConformanceResult = { checked: 0, mismatches: 0 };
   const bindings = {
     theoremsSha256: fs.existsSync(theoremsPath) ? sha256File(theoremsPath) : '',
     kernelSpecSha256: fs.existsSync(kernelSpecPath) ? sha256File(kernelSpecPath) : '',
     verifiedKernelSha256: fs.existsSync(verifiedKernelPath) ? sha256File(verifiedKernelPath) : '',
   };
-
-  if (runtimeHookCheck.mismatches > 0) {
-    return {
-      present: fs.existsSync(witnessPath),
-      valid: false,
-      counts,
-      mismatches: runtimeHookCheck.mismatches,
-      vectorDigest: vectors.vectorDigest,
-      bindings,
-      runtimeHookCheck,
-      error: `evaluateGuardrailHook diverged from verified kernel: ${runtimeHookCheck.firstMismatch ?? ''}`,
-    };
-  }
 
   if (!fs.existsSync(witnessPath)) {
     return {
@@ -865,11 +991,25 @@ export function verifyProofToRuntimeConformance(
     };
   }
 
+  runtimeHookCheck = verifyRuntimeHookConformance(vectors.guardrail);
+  if (runtimeHookCheck.mismatches > 0) {
+    return {
+      present: true,
+      valid: false,
+      counts,
+      mismatches: runtimeHookCheck.mismatches,
+      vectorDigest: vectors.vectorDigest,
+      bindings,
+      runtimeHookCheck,
+      error: `evaluateGuardrailHook diverged from verified kernel: ${runtimeHookCheck.firstMismatch ?? ''}`,
+    };
+  }
+
   let liveAnTT: LiveAnTTConformanceResult | undefined;
   const shouldRecheck = options?.recheckWithAnTT ?? process.env.NIGHTSHIFT_RECHECK_ANTT === '1';
   if (shouldRecheck) {
     liveAnTT = checkAnTTConformanceLive(root, vectors);
-    if (liveAnTT.executed && !liveAnTT.passed) {
+    if (!liveAnTT.executed || !liveAnTT.passed) {
       return {
         present: true,
         valid: false,

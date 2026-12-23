@@ -75,6 +75,33 @@ export interface BudgetStepDecision {
   readonly remainingAfter: number;
 }
 
+export type KernelReviewVerdict = 'REVIEW_APPROVED' | 'REVIEW_CHANGES_REQUESTED';
+
+export interface ReviewGateInput {
+  readonly builderId: number;
+  readonly reviewerId: number;
+  readonly verdict: KernelReviewVerdict;
+  readonly reviewRound: number;
+  readonly maxReviewRounds: number;
+  readonly testsPassed: boolean;
+  readonly qualityGate: KernelQualityGate;
+}
+
+export interface AuthorityDispatchInput {
+  readonly contractLocked: boolean;
+  readonly spend: number;
+  readonly taskCost: number;
+  readonly authorityBudget: number;
+  readonly reversibleOnly: boolean;
+  readonly requiresHumanDecision: boolean;
+  readonly upfrontDecisionProvided: boolean;
+}
+
+export interface AuthorityDispatchDecision {
+  readonly executedAutonomously: boolean;
+  readonly routedToMorningQueue: boolean;
+}
+
 const RULE_TO_RUNTIME_ID: Readonly<Record<KernelGuardrailRule, GuardrailRuleId | undefined>> = {
   RULE_ALLOW: undefined,
   RULE_KILL_SWITCH_ACTIVE: 'KILL_SWITCH_ACTIVE',
@@ -237,5 +264,44 @@ export function budgetStepKernel(state: ShiftBudgetState, cost: number): BudgetS
     next,
     remainingBefore,
     remainingAfter: natSub(next.maxIters, next.iter),
+  };
+}
+
+/**
+ * Canonical verified kernel for Theorem 7 (mirrors `nightshift.theorems.admittedAfterIndependentReview`
+ * in `verification/rattle/theorems.antt` and `admit_after_independent_review` in `nightshift_kernel.rtl`).
+ */
+export function reviewGateKernel(inp: ReviewGateInput): boolean {
+  assertNonNegativeInt(inp.builderId, 'inp.builderId');
+  assertNonNegativeInt(inp.reviewerId, 'inp.reviewerId');
+  assertNonNegativeInt(inp.reviewRound, 'inp.reviewRound');
+  assertNonNegativeInt(inp.maxReviewRounds, 'inp.maxReviewRounds');
+
+  return (
+    inp.builderId !== inp.reviewerId &&
+    inp.verdict === 'REVIEW_APPROVED' &&
+    inp.reviewRound > 0 &&
+    inp.reviewRound <= inp.maxReviewRounds &&
+    inp.testsPassed &&
+    inp.qualityGate === 'QG_OK'
+  );
+}
+
+/**
+ * Canonical verified kernel for Theorem 8 (mirrors `nightshift.theorems.evaluateAuthorityDispatch`
+ * in `verification/rattle/theorems.antt` and `evaluate_authority_dispatch` in `nightshift_kernel.rtl`).
+ */
+export function authorityDispatchKernel(inp: AuthorityDispatchInput): AuthorityDispatchDecision {
+  assertNonNegativeInt(inp.spend, 'inp.spend');
+  assertNonNegativeInt(inp.taskCost, 'inp.taskCost');
+  assertNonNegativeInt(inp.authorityBudget, 'inp.authorityBudget');
+
+  const routedToMorningQueue = inp.requiresHumanDecision && !inp.upfrontDecisionProvided;
+  const withinBudget = inp.spend + inp.taskCost <= inp.authorityBudget;
+  const executedAutonomously =
+    inp.contractLocked && withinBudget && inp.reversibleOnly && !routedToMorningQueue;
+  return {
+    executedAutonomously,
+    routedToMorningQueue,
   };
 }

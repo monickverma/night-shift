@@ -10,12 +10,23 @@ import {
   getDeliveryChannelStatus,
 } from './report/delivery.js';
 import { generateMorningBriefing } from './report/morning-briefing.js';
+import {
+  answerMorningDecision,
+  buildMorningDecisions,
+  promoteDecisionsToAuthorityContract,
+} from './report/morning-decisions.js';
 import type { DeliveryBatchResult, DeliveryChannel, ExecutionMode, ShiftState } from './types.js';
 import { verifyProofToRuntimeConformance } from './verification/conformance.js';
 import {
   runExhaustiveModelCheck,
   verifyPlantedBugDetection,
 } from './verification/model-checker.js';
+import {
+  clearAuthorityContract,
+  loadAuthorityContract,
+  lockAuthorityContract,
+  scanPreShiftDecisions,
+} from './workflows/authority-contract.js';
 import {
   loadPersistedShift,
   resumeNightShift,
@@ -187,12 +198,17 @@ function runVerifyProofsCommand(): void {
     `  Proof-to-Runtime Witness   : ${conformance.valid ? 'VERIFIED' : 'INVALID'} ` +
       `(${conformance.counts.total.toLocaleString('en-US')} tuples, ` +
       `mismatches=${conformance.mismatches}, ` +
-      `liveHookCheck=${conformance.runtimeHookCheck.checked}/${conformance.runtimeHookCheck.checked})`,
+      `liveHookCheck=${conformance.runtimeHookCheck.checked - conformance.runtimeHookCheck.mismatches}/${conformance.counts.guardrail})`,
   );
+  if (conformance.liveAnTT) {
+    const check = conformance.liveAnTT;
+    console.log(`  Live AnTT recheck          : ${check.passed ? 'PASS' : 'FAILED'} (exit=${check.exitCode}, ${check.durationMs}ms)`);
+  }
   console.log(
     `    - guardrail=${conformance.counts.guardrail} cleanup=${conformance.counts.cleanup} ` +
       `crashSeq=${conformance.counts.crashRecovery} crashPar=${conformance.counts.crashRecoveryParallel} ` +
-      `admission=${conformance.counts.admission} budget=${conformance.counts.budget}`,
+      `admission=${conformance.counts.admission} budget=${conformance.counts.budget} ` +
+      `reviewGate=${conformance.counts.reviewGate} authority=${conformance.counts.authorityDispatch}`,
   );
   console.log(
     `    - SHA-256 theorems=${conformance.bindings.theoremsSha256.slice(0, 12)}... ` +
@@ -292,6 +308,12 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
   if (!Number.isFinite(intervalMinutes) || intervalMinutes <= 0) {
     throw new Error(`Invalid --interval-minutes value: must be a positive finite number.`);
   }
+  const repoRootArg = getArgValue(args, '--repo-root');
+  const targetArg = getArgValue(args, '--target');
+  const deliverMode = getArgValue(args, '--deliver-mode') ?? 'final';
+  if (deliverMode !== 'final' && deliverMode !== 'cycle' && deliverMode !== 'off') {
+    throw new Error(`Invalid --deliver-mode "${deliverMode}". Supported: final, cycle, off.`);
+  }
   const hasLiveCreds = Boolean(
     process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY || process.env.SONAR_TOKEN,
   );
@@ -301,10 +323,11 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
 
   logger.info(
     'overnight_schedule_start',
-    `Starting unattended Night Shift run for ${durationHours}h (cycle every ${intervalMinutes}m, mode=${mode})`,
+    `Starting unattended Night Shift run for ${durationHours}h (cycle every ${intervalMinutes}m, mode=${mode}, deliverMode=${deliverMode}${repoRootArg ? `, repoRoot=${repoRootArg}` : ''})`,
   );
 
   let cycle = 0;
+  let lastState: ShiftState | undefined;
   while (Date.now() < endAtMs) {
     if (isKillSwitchActive(config.authority.killSwitchPath)) {
       logger.warn('overnight_halted', 'Kill switch active — stopping overnight loop gracefully.');
@@ -315,15 +338,24 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
     logger.info('overnight_cycle_start', `Starting overnight cycle #${cycle} (${shiftId})`);
     try {
       const executionMode = parseExecutionModeFlag(args);
-      const bundle = await runNightShift({ shiftId, mode, executionMode });
+      const bundle = await runNightShift({
+        shiftId,
+        mode,
+        executionMode,
+        ...(repoRootArg ? { repoRoot: path.resolve(repoRootArg) } : {}),
+        ...(targetArg ? { targetDir: path.resolve(targetArg) } : {}),
+      });
+      lastState = bundle.state;
       generateMorningBriefing(bundle.state, config.reporting.outputDir);
-      try {
-        await maybeDeliverBriefing(bundle.state, config, args);
-      } catch (deliveryErr) {
-        logger.warn(
-          'overnight_delivery_error',
-          `Morning report delivery failed in cycle #${cycle}: ${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}`,
-        );
+      if (deliverMode === 'cycle') {
+        try {
+          await maybeDeliverBriefing(bundle.state, config, args);
+        } catch (deliveryErr) {
+          logger.warn(
+            'overnight_delivery_error',
+            `Morning report delivery failed in cycle #${cycle}: ${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}`,
+          );
+        }
       }
       logger.info(
         'overnight_cycle_done',
@@ -342,7 +374,127 @@ async function runOvernightLoop(args: readonly string[]): Promise<void> {
     }
   }
 
+  if (deliverMode === 'final' && lastState) {
+    try {
+      await maybeDeliverBriefing(lastState, config, args);
+    } catch (deliveryErr) {
+      logger.warn(
+        'overnight_delivery_error',
+        `Final Morning Report delivery failed: ${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}`,
+      );
+    }
+  }
+
   logger.info('overnight_schedule_complete', `Completed unattended Night Shift run across ${cycle} cycle(s).`);
+}
+
+function parseKeyValAnswers(args: readonly string[]): Record<string, string> {
+  const answers: Record<string, string> = {};
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--answer' && i + 1 < args.length) {
+      const pair = args[i + 1];
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx > 0) {
+        answers[pair.slice(0, eqIdx).trim()] = pair.slice(eqIdx + 1).trim();
+      }
+      i += 1;
+    }
+  }
+  return answers;
+}
+
+function runKickoffCommand(args: readonly string[], config: NightShiftConfig): void {
+  const mode = args.includes('--live') ? 'live' : 'demo';
+  if (args.includes('--clear')) {
+    const removed = clearAuthorityContract(process.cwd(), mode);
+    console.log(removed ? `[KICKOFF] Cleared the ${mode} authority contract.` : '[KICKOFF] No saved contract to clear.');
+    return;
+  }
+
+  if (args.includes('--show')) {
+    const existing = loadAuthorityContract(process.cwd(), mode);
+    if (!existing) {
+      const pending = scanPreShiftDecisions({ repoRoot: process.cwd(), mode, config });
+      console.log(`\n[KICKOFF] No locked contract yet. ${pending.length} upfront decision(s) detected:`);
+      for (const q of pending) {
+        console.log(`  - [${q.id}] (${q.lane}) ${q.prompt}`);
+        console.log(`    Default: ${q.defaultAnswer}`);
+      }
+      return;
+    }
+    console.log(JSON.stringify(existing, null, 2));
+    return;
+  }
+
+  const budgetArg = getArgValue(args, '--budget');
+  const maxBudgetUsd = budgetArg ? Number(budgetArg) : undefined;
+  const maxConcurrentArg = getArgValue(args, '--max-lanes');
+  const maxConcurrentLanes = maxConcurrentArg ? Number(maxConcurrentArg) : undefined;
+  const answers = parseKeyValAnswers(args);
+
+  const contract = lockAuthorityContract({
+    repoRoot: process.cwd(),
+    mode,
+    config,
+    maxBudgetUsd,
+    ...(maxConcurrentLanes && Number.isFinite(maxConcurrentLanes) ? { maxConcurrentLanes } : {}),
+    answers,
+    locked: true,
+  });
+
+  console.log(`\n[KICKOFF] Pre-Shift Authority Contract LOCKED (${contract.contractId})`);
+  console.log(`  - Spending Authority : $${contract.maxBudgetUsd.toFixed(2)} (reversible draft PRs only, 0 auto-merge)`);
+  console.log(`  - Parallel Worktrees : up to ${contract.maxConcurrentLanes} isolated lanes`);
+  console.log(`  - Max Review Rounds  : ${contract.maxIterationsPerTask} (independent reviewer != builder)`);
+  console.log(`  - Contract SHA-256   : ${contract.sha256.slice(0, 16)}...`);
+  console.log(`  - Decisions Locked   : ${contract.decisions.length}`);
+  for (const d of contract.decisions) {
+    console.log(`      • [${d.id}] ${d.answer ?? d.defaultAnswer}`);
+  }
+}
+
+function runDecideCommand(args: readonly string[], config: NightShiftConfig): void {
+  const persisted = loadPersistedShift(config.authority.checkpointDir, getArgValue(args, '--shift-id'));
+  if (!persisted) {
+    throw new Error('No shift state found. Run `npm run demo` first.');
+  }
+
+  const id = getArgValue(args, '--id');
+  const answer = getArgValue(args, '--answer');
+  if (id && answer) {
+    const res = answerMorningDecision({
+      repoRoot: process.cwd(),
+      shiftId: persisted.shiftId,
+      decisionId: id,
+      answer,
+      state: persisted.state,
+    });
+    console.log(`[DECIDE] Recorded 1-line answer for "${res.updated.id}": ${res.updated.answer}`);
+  }
+
+  if (args.includes('--promote')) {
+    const promoted = promoteDecisionsToAuthorityContract({
+      repoRoot: process.cwd(),
+      state: persisted.state,
+      config,
+    });
+    console.log(
+      `[DECIDE] Promoted ${promoted.promotedCount} answered decision(s) into locked Authority Contract ${promoted.contract.contractId} (${promoted.contract.sha256.slice(0, 16)}...).`,
+    );
+    return;
+  }
+
+  const decisions = buildMorningDecisions(persisted.state, process.cwd());
+  console.log(`\n[DECIDE] Morning Decisions for ${persisted.shiftId} (${decisions.length} total):`);
+  for (const d of decisions) {
+    const tag = d.answer ? `[ANSWERED${d.promotedToContract ? '/PROMOTED' : ''}]` : `[${d.priority.toUpperCase()}]`;
+    console.log(`  Q${d.number} ${tag} (${d.id}) ${d.question}`);
+    if (d.answer) {
+      console.log(`     -> ${d.answer}`);
+    } else {
+      console.log(`     Quick reply: npm run decide -- --id ${d.id} --answer "${d.quickReplies[0] ?? 'Approved'}"`);
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -354,10 +506,12 @@ async function main(): Promise<void> {
   switch (cmd) {
     case 'run': {
       const mode = args.includes('--demo') ? 'demo' : 'live';
+      const repoRootArg = getArgValue(args, '--repo-root');
       const bundle = await runNightShift({
         mode,
         executionMode: parseExecutionModeFlag(args),
         shiftId: getArgValue(args, '--shift-id'),
+        ...(repoRootArg ? { repoRoot: path.resolve(repoRootArg) } : {}),
         targetDir: getArgValue(args, '--target'),
         crashAfterStep: getArgValue(args, '--crash-after-step'),
       });
@@ -380,7 +534,7 @@ async function main(): Promise<void> {
       break;
     }
     case 'resume': {
-      const mode = args.includes('--live') ? 'live' : 'demo';
+      const mode = args.includes('--live') ? 'live' : args.includes('--demo') ? 'demo' : undefined;
       const bundle = await resumeNightShift(getArgValue(args, '--shift-id'), {
         mode,
         executionMode: parseExecutionModeFlag(args),
@@ -404,9 +558,13 @@ async function main(): Promise<void> {
       if (!persisted) {
         throw new Error('No shift state found. Run `npm run demo` first.');
       }
-      const briefing = generateMorningBriefing(persisted.state, config.reporting.outputDir);
+      const reportState = {
+        ...persisted.state,
+        morningDecisions: buildMorningDecisions(persisted.state),
+      };
+      const briefing = generateMorningBriefing(reportState, config.reporting.outputDir);
       console.log(`Generated Morning Briefing:\n  HTML: ${briefing.htmlPath}\n  MD  : ${briefing.mdPath}\n  JSON: ${briefing.jsonPath}`);
-      await maybeDeliverBriefing(persisted.state, config, args);
+      await maybeDeliverBriefing(reportState, config, args);
       break;
     }
     case 'deliver': {
@@ -429,6 +587,14 @@ async function main(): Promise<void> {
       }, null, 2));
       break;
     }
+    case 'kickoff': {
+      runKickoffCommand(args, config);
+      break;
+    }
+    case 'decide': {
+      runDecideCommand(args, config);
+      break;
+    }
     case 'verify-proofs': {
       runVerifyProofsCommand();
       break;
@@ -448,7 +614,7 @@ async function main(): Promise<void> {
       break;
     }
     default: {
-      console.log('Usage: nightshift <run|demo|resume|pull-the-plug|overnight|verify-proofs|status|report|deliver|dashboard>');
+      console.log('Usage: nightshift <kickoff|run|demo|resume|pull-the-plug|overnight|verify-proofs|status|report|decide|deliver|dashboard>');
     }
   }
 }

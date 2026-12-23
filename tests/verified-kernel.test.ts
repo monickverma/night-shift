@@ -10,16 +10,18 @@ import {
 } from '../src/verification/conformance.js';
 import {
   admissionGateKernel,
+  authorityDispatchKernel,
   budgetStepKernel,
   cleanupWorktreeKernel,
   crashRecoveryKernel,
   crashRecoveryParallelKernel,
   evaluateGuardrailKernel,
+  reviewGateKernel,
   toGuardrailRuleId,
 } from '../src/verification/verified-kernel.js';
 
 describe('proof-to-runtime verified kernel & exhaustive conformance bridge', () => {
-  it('enforces all 6 formal theorem invariants across every generated conformance vector', () => {
+  it('enforces all 8 formal theorem invariants across every generated conformance vector', () => {
     const vectors = generateConformanceVectors();
     expect(vectors.guardrail).toHaveLength(1024);
     expect(vectors.cleanup).toHaveLength(20);
@@ -27,7 +29,9 @@ describe('proof-to-runtime verified kernel & exhaustive conformance bridge', () 
     expect(vectors.crashRecoveryParallel).toHaveLength(20);
     expect(vectors.admission).toHaveLength(48);
     expect(vectors.budget).toHaveLength(360);
-    expect(vectors.totalTuples).toBe(1512);
+    expect(vectors.reviewGate).toHaveLength(288);
+    expect(vectors.authorityDispatch).toHaveLength(288);
+    expect(vectors.totalTuples).toBe(2088);
 
     // Theorem 1 & 2 over all 1,024 tuples
     for (const v of vectors.guardrail) {
@@ -99,6 +103,55 @@ describe('proof-to-runtime verified kernel & exhaustive conformance bridge', () 
       }
     }
 
+    // Theorem 7 (Independent Multi-Agent Review Non-Circularity)
+    for (const v of vectors.reviewGate) {
+      if (v.expected) {
+        expect(v.input.builderId).not.toBe(v.input.reviewerId);
+        expect(v.input.verdict).toBe('REVIEW_APPROVED');
+        expect(v.input.reviewRound).toBeGreaterThan(0);
+        expect(v.input.reviewRound).toBeLessThanOrEqual(v.input.maxReviewRounds);
+        expect(v.input.testsPassed).toBe(true);
+        expect(v.input.qualityGate).toBe('QG_OK');
+      }
+    }
+
+    // Theorem 8 (Pre-Shift Authority Contract & Honest Morning Decision Routing)
+    for (const v of vectors.authorityDispatch) {
+      if (v.expected.executedAutonomously) {
+        expect(v.input.contractLocked).toBe(true);
+        expect(v.input.spend + v.input.taskCost).toBeLessThanOrEqual(v.input.authorityBudget);
+        expect(v.input.reversibleOnly).toBe(true);
+        expect(v.expected.routedToMorningQueue).toBe(false);
+      }
+      if (v.input.requiresHumanDecision && !v.input.upfrontDecisionProvided) {
+        expect(v.expected.executedAutonomously).toBe(false);
+        expect(v.expected.routedToMorningQueue).toBe(true);
+      }
+    }
+
+    expect(() =>
+      reviewGateKernel({
+        builderId: -1,
+        reviewerId: 2,
+        verdict: 'REVIEW_APPROVED',
+        reviewRound: 1,
+        maxReviewRounds: 2,
+        testsPassed: true,
+        qualityGate: 'QG_OK',
+      }),
+    ).toThrow();
+    expect(() =>
+      authorityDispatchKernel({
+        contractLocked: true,
+        spend: -1,
+        taskCost: 1,
+        authorityBudget: 10,
+        reversibleOnly: true,
+        requiresHumanDecision: false,
+        upfrontDecisionProvided: false,
+      }),
+    ).toThrow();
+
     // Boundary rejections on negative / non-integer inputs
     expect(() => cleanupWorktreeKernel({ heldByLaneA: true, heldByLaneB: false, otherRefs: -1 })).toThrow();
     expect(() => crashRecoveryKernel(4, 1.5, 0)).toThrow();
@@ -145,12 +198,15 @@ describe('proof-to-runtime verified kernel & exhaustive conformance bridge', () 
     expect(witnessSrc).toContain('guardrail_witness_chunk_0');
     expect(witnessSrc).toContain('crash_recovery_parallel_witness_chunk_0');
     expect(witnessSrc).toContain('budget_witness_chunk_0');
+    expect(witnessSrc).toContain('review_gate_witness_chunk_0');
+    expect(witnessSrc).toContain('authority_dispatch_witness_chunk_0');
 
     const report = verifyProofToRuntimeConformance(process.cwd());
     expect(report.present).toBe(true);
     expect(report.valid).toBe(true);
     expect(report.mismatches).toBe(0);
-    expect(report.counts.total).toBe(1512);
+    expect(report.counts.total).toBe(2088);
+    expect(report.runtimeHookCheck.checked).toBe(1024);
     expect(report.runtimeHookCheck.mismatches).toBe(0);
   }, 30_000);
 
@@ -185,6 +241,9 @@ describe('proof-to-runtime verified kernel & exhaustive conformance bridge', () 
       );
       const drifted = verifyProofToRuntimeConformance(tmp);
       expect(drifted.valid).toBe(false);
+      for (const rejected of [missing, malformed, drifted]) {
+        expect(rejected.runtimeHookCheck.checked).toBe(0);
+      }
       expect(drifted.error).toContain('theorems.antt SHA-256 drifted');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

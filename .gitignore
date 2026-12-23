@@ -6,6 +6,9 @@ coverage/
 !.env.example
 .nightshift/worktrees/
 .nightshift/KILL_SWITCH
+.nightshift/authority-contract.json*
+.nightshift/authority-contract.live.json*
+.nightshift/morning-decisions.json*
 .omega/
 .scannerwork/
 *.sqlite
