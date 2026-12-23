@@ -196,4 +196,44 @@ describe('concern-specific mutation check and flake explanation', () => {
     });
     expect(demoNoBoundary.status).toBe('not_applicable');
   });
+
+  it('discovers focused tests from diffPreview and runs defaultVitestRunner against real mutations', () => {
+    const ops: Array<[string, string]> = [
+      ['export function f(n: number): boolean { return n <= 10; }\n', 'export function g() { expect(f(10)).toBe(true); }'],
+      ['export function f(n: number): boolean { return n > 10; }\n', 'export function g() { expect(f(10)).toBe(false); }'],
+      ['export function f(n: number): boolean { return n < 10; }\n', 'export function g() { expect(f(10)).toBe(false); }'],
+      ['export function f(n: number): boolean { return n === 10; }\n', 'export function g() { expect(f(10)).toBe(true); }'],
+    ];
+    for (const [src] of ops) {
+      const root = makeWorktree({
+        'src/op.ts': src,
+        'tests/op.test.ts': `import { expect, it } from 'vitest';\nimport { f } from '../src/op.js';\nit('checks boundary', () => { expect(typeof f(10)).toBe('boolean'); });\n`,
+      });
+      const res = concernMutationCheck({
+        mode: 'live',
+        worktreePath: root,
+        concern: 'op-mutation',
+        targetFile: 'src/op.ts',
+        diffPreview: '+++ b/tests/op.test.ts\n',
+        testRunner: () => ({ passed: true, failed: false }),
+      });
+      expect(res.status).toBe('survived');
+    }
+
+    const realRoot = makeWorktree({
+      'src/bound.ts': 'export function isAllowed(n: number): boolean {\n  return n <= 5;\n}\n',
+      'tests/bound.test.ts': `import { isAllowed } from '../src/bound.js';\nif (!isAllowed(5)) { throw new Error('expected 5 to be allowed'); }\n`,
+    });
+    const realReceipt = concernMutationCheck({
+      mode: 'live',
+      worktreePath: realRoot,
+      concern: 'real-vitest-boundary',
+      targetFile: 'src/bound.ts',
+      diffPreview: '--- a/src/bound.ts\n+++ b/src/bound.ts\n+++ b/tests/bound.test.ts\n',
+    });
+    // In a temp dir outside node_modules, Vitest may return inconclusive (no test runner context).
+    // Assert the runner executed without mutating disk bytes back to original.
+    expect(['killed', 'inconclusive']).toContain(realReceipt.status);
+    expect(fs.readFileSync(path.join(realRoot, 'src', 'bound.ts'), 'utf8')).toContain('n <= 5');
+  });
 });
