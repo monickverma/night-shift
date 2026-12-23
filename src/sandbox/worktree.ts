@@ -262,6 +262,16 @@ export function createWorktree(
     }
   }
 
+  const parentNodeModules = path.join(repoRoot, 'node_modules');
+  const worktreeNodeModules = path.join(worktreePath, 'node_modules');
+  if (fs.existsSync(parentNodeModules) && !fs.existsSync(worktreeNodeModules)) {
+    try {
+      fs.symlinkSync(parentNodeModules, worktreeNodeModules, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      // Non-fatal: verify-tests falls back to parent repo's vitest entry.
+    }
+  }
+
   return {
     lane: safeLane,
     taskId: safeTask,
@@ -305,6 +315,16 @@ export function removeWorktree(
   const safeTask = sanitizeSegment(taskId);
   const worktreePath = path.join(worktreeBase, `${safeLane}-${safeTask}`);
   assertStrictlyInsideWorktreeBase(worktreePath, worktreeBase);
+
+  // Unlink worktree node_modules junction/symlink before removal so the parent repo is never touched.
+  const worktreeNodeModules = path.join(worktreePath, 'node_modules');
+  try {
+    if (fs.lstatSync(worktreeNodeModules).isSymbolicLink()) {
+      fs.unlinkSync(worktreeNodeModules);
+    }
+  } catch {
+    // Missing node_modules link — proceed with normal cleanup.
+  }
 
   try {
     runGit(['worktree', 'unlock', worktreePath], repoRoot);
