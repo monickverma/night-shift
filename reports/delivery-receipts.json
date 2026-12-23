@@ -1,31 +1,34 @@
 {
-  "shiftId": "shift-demo-2026-12-22T00-22-51-5646",
-  "attemptedAt": "2026-12-22T00:22:54.447Z",
+  "shiftId": "shift-overnight-c15-my0dbg4t",
+  "attemptedAt": "2026-12-23T16:59:47.491Z",
   "dryRun": false,
   "results": [
     {
       "channel": "slack",
       "status": "skipped",
       "target": "unconfigured",
-      "deliveredAt": "2026-12-22T00:22:54.444Z",
+      "deliveredAt": "2026-12-23T16:59:45.618Z",
       "provider": "webhook",
       "detail": "Skipped: set NIGHTSHIFT_SLACK_WEBHOOK_URL to enable Slack delivery."
     },
     {
       "channel": "discord",
-      "status": "skipped",
-      "target": "unconfigured",
-      "deliveredAt": "2026-12-22T00:22:54.446Z",
+      "status": "sent",
+      "target": "https://discord.com/api/webhooks/***",
+      "deliveredAt": "2026-12-23T16:59:45.620Z",
       "provider": "webhook",
-      "detail": "Skipped: set NIGHTSHIFT_DISCORD_WEBHOOK_URL to enable Discord delivery."
+      "httpStatus": 204,
+      "detail": "Delivered Discord embed report (HTTP 204)."
     },
     {
       "channel": "email",
-      "status": "skipped",
-      "target": "unconfigured",
-      "deliveredAt": "2026-12-22T00:22:54.447Z",
-      "provider": "none",
-      "detail": "Skipped: set RESEND_API_KEY or SMTP_HOST (and NIGHTSHIFT_EMAIL_TO) to enable email delivery."
+      "status": "sent",
+      "target": "m***a@gmail.com",
+      "deliveredAt": "2026-12-23T16:59:46.723Z",
+      "provider": "resend",
+      "httpStatus": 200,
+      "messageId": "01a2a3d8-3ca0-75dd-8466-4697e4d66801",
+      "detail": "Delivered email via Resend to 1 recipient(s)."
     }
   ],
   "allSucceeded": true

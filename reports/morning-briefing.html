@@ -3,152 +3,417 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Night Shift — Morning Briefing (shift-overnight-c8-mxy4rcqr)</title>
+  <title>Night Shift — Morning Briefing (shift-overnight-c15-my0dbg4t)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
+  />
   <style>
     :root {
-      --bg: #08080a;
-      --surface: #121216;
-      --surface-2: #18181f;
-      --border: #26262d;
-      --text: #ececf1;
-      --muted: #9898a6;
-      --accent: #ac9aff;
-      --ok: #34d399;
-      --warn: #fbbf24;
-      --danger: #f87171;
+      --desk-ground: #10191f;
+      --desk-surface: #16222a;
+      --desk-line: #2a3d49;
+      --desk-fg: #ecf1f4;
+      --desk-muted: #93a7b4;
+      --sheet-bg: #f6f7f4;
+      --sheet-surface: #ebede8;
+      --sheet-line: #ccd1cb;
+      --sheet-strong: #141c21;
+      --sheet-muted: #4b5961;
+      --well-bg: #0a1014;
+      --well-line: #1f303a;
+      --well-fg: #dce6ec;
+      --amber: #e5a035;
+      --amber-ink: #1a1204;
+      --amber-sheet: #8d5200;
+      --amber-sheet-bg: #f9efda;
+      --ok: #136c48;
+      --ok-bg: #e1f2ea;
+      --warn: #8c5200;
+      --warn-bg: #f9efda;
+      --danger: #b42323;
+      --danger-bg: #fbe8e8;
+      --info: #1a5b78;
+      --info-bg: #e1eff5;
+      --font-sans: 'Archivo', 'Segoe UI Variable', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'IBM Plex Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
     }
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+      background: var(--desk-ground);
+      color: var(--sheet-strong);
+      font-family: var(--font-sans);
       line-height: 1.55;
-      padding: 2rem 1.25rem 4rem;
+      -webkit-font-smoothing: antialiased;
+      padding: 0 0 4rem;
     }
-    .container { max-width: 1080px; margin: 0 auto; }
-    header {
+    .masthead {
+      background: var(--desk-ground);
+      color: var(--desk-fg);
+      border-bottom: 1px solid var(--desk-line);
+      background-image:
+        repeating-linear-gradient(90deg, rgba(147, 167, 180, 0.08) 0 1px, transparent 1px 72px),
+        radial-gradient(ellipse 65% 130% at 50% 118%, rgba(229, 160, 53, 0.16), transparent 72%);
+    }
+    .masthead-inner {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 1.75rem 1.5rem 1.5rem;
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 1rem;
-      padding-bottom: 1.5rem;
-      border-bottom: 1px solid var(--border);
+      gap: 1.25rem;
     }
-    .eyebrow {
-      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-      color: var(--accent);
-      font-size: 0.8rem;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
+    .brand-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-size: 0.84rem;
+      color: var(--desk-muted);
     }
-    h1 { margin: 0.35rem 0 0.25rem; font-size: 1.9rem; letter-spacing: -0.02em; }
-    h2 { margin: 2.5rem 0 1rem; font-size: 1.25rem; letter-spacing: -0.01em; border-bottom: 1px solid var(--border); padding-bottom: 0.5rem; }
-    h3 { margin: 0.25rem 0 0; font-size: 1.02rem; }
-    .subtitle { color: var(--muted); margin: 0; font-size: 0.95rem; }
-    .audio-panel { display: flex; flex-direction: column; align-items: flex-end; gap: 0.5rem; }
+    .brand-name { color: var(--amber); font-weight: 700; }
+    .mode-pill {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      padding: 0.22rem 0.55rem;
+      border-radius: 2px;
+      border: 1px solid var(--desk-line);
+      background: var(--desk-surface);
+      color: var(--desk-fg);
+    }
+    h1 {
+      margin: 0.45rem 0 0.25rem;
+      font-size: clamp(1.5rem, 2.5vw, 2rem);
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+      color: var(--desk-fg);
+    }
+    .masthead .subtitle { color: var(--desk-muted); margin: 0; font-size: 0.9rem; }
+    .masthead code { font-family: var(--font-mono); font-size: 0.84rem; color: var(--desk-fg); }
+    .audio-panel { display: flex; flex-direction: column; align-items: flex-end; gap: 0.45rem; }
     .btn-audio {
       min-height: 44px;
       padding: 0.65rem 1.15rem;
-      background: var(--accent);
-      color: #0b0914;
+      background: var(--amber);
+      color: var(--amber-ink);
+      font-family: var(--font-sans);
       font-weight: 600;
-      border: none;
-      border-radius: 8px;
+      border: 1px solid var(--amber);
+      border-radius: 2px;
       cursor: pointer;
-      font-size: 0.92rem;
+      font-size: 0.9rem;
+      transition: background 120ms ease, transform 90ms ease;
     }
-    .btn-audio:hover { opacity: 0.92; }
-    .btn-audio:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.85rem; margin-top: 1.5rem; }
-    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; }
-    .kpi-label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
-    .kpi-value { font-family: ui-monospace, Consolas, monospace; font-size: 1.45rem; font-weight: 700; margin-top: 0.35rem; }
+    .btn-audio:hover { background: #f0b14d; }
+    .btn-audio:active { transform: translateY(1px); }
+    .btn-audio:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+    .masthead .mono-dim { color: var(--desk-muted); }
+
+    .sheet-container {
+      max-width: 1080px;
+      margin: 1.5rem auto 0;
+      padding: 0 1.25rem;
+    }
+    .handover-sheet {
+      background: var(--sheet-bg);
+      color: var(--sheet-strong);
+      border: 1px solid var(--sheet-strong);
+      border-radius: 4px;
+      padding: 1.75rem 2rem 2.25rem;
+      min-width: 0;
+      overflow-x: hidden;
+    }
+    h2 {
+      margin: 2.25rem 0 0.9rem;
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      border-bottom: 1.5px solid var(--sheet-strong);
+      padding-bottom: 0.45rem;
+    }
+    h3 { margin: 0.25rem 0 0; font-size: 0.98rem; font-weight: 600; }
+    .subtitle { color: var(--sheet-muted); margin: 0 0 0.75rem; font-size: 0.9rem; }
+    .kpi-ledger {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+      gap: 1px;
+      background: var(--sheet-line);
+      border: 1px solid var(--sheet-line);
+      border-radius: 2px;
+      margin-top: 1.25rem;
+      overflow: hidden;
+    }
+    .kpi {
+      background: #ffffff;
+      padding: 0.85rem 1rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-width: 0;
+    }
+    .kpi-label { color: var(--sheet-muted); font-size: 0.76rem; line-height: 1.3; }
+    .kpi-value {
+      font-family: var(--font-mono);
+      font-size: 1.28rem;
+      font-weight: 600;
+      margin-top: 0.35rem;
+      font-variant-numeric: tabular-nums;
+    }
     .ok { color: var(--ok); }
     .warn { color: var(--warn); }
     .danger { color: var(--danger); }
-    .accent { color: var(--accent); }
-    .card-grid { display: grid; gap: 1rem; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.15rem 1.25rem; }
-    .honest-card { border-left: 3px solid var(--danger); }
-    .hook-card { border-left: 3px solid var(--accent); }
-    .proof-card { border-left: 3px solid var(--ok); }
+    .accent { color: var(--amber-sheet); }
+
+    .card-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.85rem; }
+    .card {
+      background: #ffffff;
+      border: 1px solid var(--sheet-line);
+      border-left: 3.5px solid var(--sheet-strong);
+      border-radius: 2px;
+      padding: 1rem 1.15rem;
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .card code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .task-card { border-left-color: var(--ok); }
+    .honest-card { border-left-color: var(--danger); }
+    .hook-card { border-left-color: var(--amber-sheet); }
+    .proof-card { border-left-color: var(--info); }
     .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap; }
-    .lane-tag { font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem; color: var(--accent); }
-    .badge { font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem; padding: 0.2rem 0.55rem; border-radius: 999px; text-transform: uppercase; border: 1px solid var(--border); }
-    .badge-ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
-    .badge-warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); }
-    .badge-danger { color: var(--danger); border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.08); }
-    .badge-violet { color: var(--accent); border-color: rgba(172, 154, 255, 0.4); background: rgba(172, 154, 255, 0.1); }
-    .summary { margin: 0.65rem 0; color: var(--text); }
-    .detail-line { margin: 0.35rem 0; color: var(--muted); font-size: 0.92rem; }
-    .meta-row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; font-size: 0.85rem; color: var(--muted); margin-top: 0.75rem; }
-    .pr-link { color: var(--accent); text-decoration: none; font-weight: 600; }
-    .pr-link:hover { text-decoration: underline; }
-    .blocked-cmd { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.55rem 0.75rem; font-family: ui-monospace, Consolas, monospace; color: var(--danger); overflow-x: auto; }
+    .lane-tag { font-family: var(--font-mono); font-size: 0.74rem; color: var(--sheet-muted); }
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      font-weight: 500;
+      padding: 0.22rem 0.55rem;
+      border-radius: 2px;
+      border: 1px solid var(--sheet-line);
+      white-space: nowrap;
+    }
+    .badge-ok { color: var(--ok); border-color: rgba(19, 108, 72, 0.35); background: var(--ok-bg); }
+    .badge-warn { color: var(--warn); border-color: rgba(140, 82, 0, 0.35); background: var(--warn-bg); }
+    .badge-danger { color: var(--danger); border-color: rgba(180, 35, 35, 0.38); background: var(--danger-bg); }
+    .badge-violet { color: var(--info); border-color: rgba(26, 91, 120, 0.35); background: var(--info-bg); }
+    .summary { margin: 0.55rem 0; color: var(--sheet-strong); max-width: 72ch; }
+    .detail-line { margin: 0.35rem 0; color: var(--sheet-muted); font-size: 0.9rem; max-width: 74ch; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; font-family: var(--font-mono); font-size: 0.8rem; color: var(--sheet-muted); margin-top: 0.7rem; }
+    .pr-link { color: var(--info); text-decoration: underline; text-underline-offset: 2px; font-weight: 600; }
+    .blocked-cmd {
+      background: var(--well-bg);
+      color: var(--well-fg);
+      border: 1px solid var(--well-line);
+      border-radius: 2px;
+      padding: 0.55rem 0.75rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      overflow-x: auto;
+    }
     details { margin-top: 0.75rem; }
-    summary { cursor: pointer; color: var(--accent); font-size: 0.88rem; }
-    pre { background: #0b0b0e; border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; overflow-x: auto; font-size: 0.82rem; line-height: 1.45; }
-    .loop-list { margin: 0.5rem 0 0; padding-left: 1.25rem; color: var(--muted); font-size: 0.88rem; }
-    .pill { display: inline-block; font-family: ui-monospace, Consolas, monospace; font-size: 0.72rem; padding: 0.1rem 0.45rem; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); margin-right: 0.35rem; }
-    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+    summary { cursor: pointer; color: var(--info); font-family: var(--font-mono); font-size: 0.82rem; font-weight: 500; }
+    pre {
+      background: var(--well-bg);
+      color: var(--well-fg);
+      border: 1px solid var(--well-line);
+      border-radius: 2px;
+      padding: 0.85rem;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      line-height: 1.5;
+    }
+    .loop-list { margin: 0.5rem 0 0; padding-left: 1.25rem; color: var(--sheet-muted); font-size: 0.88rem; }
+    .pill {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      padding: 0.1rem 0.45rem;
+      border-radius: 2px;
+      background: var(--sheet-surface);
+      border: 1px solid var(--sheet-line);
+      color: var(--sheet-strong);
+      margin-right: 0.35rem;
+    }
+    .table-wrap { overflow-x: auto; background: #ffffff; border: 1px solid var(--sheet-line); border-radius: 2px; }
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    th, td { text-align: left; padding: 0.7rem 0.9rem; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; }
-    .mono-dim { font-family: ui-monospace, Consolas, monospace; color: var(--muted); font-size: 0.82rem; }
-    .empty-note { color: var(--muted); font-style: italic; }
-    #standup-transcript { margin-top: 0.85rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem 1rem; color: var(--muted); font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--sheet-line); }
+    th { background: var(--sheet-surface); color: var(--sheet-muted); font-weight: 600; font-size: 0.78rem; }
+    tbody tr:last-child td { border-bottom: none; }
+    .mono-dim { font-family: var(--font-mono); color: var(--sheet-muted); font-size: 0.8rem; }
+    .empty-note { color: var(--sheet-muted); font-style: italic; margin: 0.25rem 0; }
+    #standup-transcript {
+      margin-top: 0;
+      background: #ffffff;
+      border: 1px solid var(--sheet-line);
+      border-radius: 2px;
+      padding: 0.8rem 1rem;
+      color: var(--sheet-muted);
+      font-size: 0.9rem;
+    }
+    #standup-transcript p { color: var(--sheet-strong); margin: 0.65rem 0 0; max-width: 72ch; }
+    @media (max-width: 640px) {
+      .sheet-container { padding: 0 0.75rem; }
+      .handover-sheet { padding: 1.15rem 0.95rem 1.6rem; }
+      .audio-panel { align-items: flex-start; width: 100%; }
+      .btn-audio { width: 100%; }
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .masthead { background: #ffffff; color: #111111; border-bottom: 2px solid #111111; }
+      .masthead h1, .masthead .subtitle, .masthead code { color: #111111; }
+      .audio-panel { display: none; }
+      .sheet-container { margin: 0; padding: 0; max-width: none; }
+      .handover-sheet { border: none; padding: 1rem 0; background: #ffffff; }
+    }
   </style>
 </head>
 <body>
-  <main class="container">
-    <header>
+  <header class="masthead">
+    <div class="masthead-inner">
       <div>
-        <div class="eyebrow">Night Shift &bull; Morning Briefing &bull; LIVE MODE</div>
+        <div class="brand-tag">
+          <span class="brand-name">Night Shift</span>
+          <span>Morning Briefing</span>
+          <span class="mode-pill">Live mode</span>
+        </div>
         <h1>Overnight Engineering Report</h1>
-        <p class="subtitle">Shift <code>shift-overnight-c8-mxy4rcqr</code> &bull; Draft PRs only &bull; Zero auto-merges to <code>main</code></p>
+        <p class="subtitle">Shift <code>shift-overnight-c15-my0dbg4t</code> &mdash; Draft PRs only, zero auto-merges to <code>main</code></p>
       </div>
       <div class="audio-panel">
         <button id="play-standup-btn" class="btn-audio" type="button">Play 30-Second Morning Standup Audio</button>
         <span id="audio-status" class="mono-dim">Browser Web Speech voice briefing ready</span>
       </div>
-    </header>
+    </div>
+  </header>
 
-    <details id="standup-transcript">
-      <summary>Read 30-second spoken standup script</summary>
-      <p id="standup-text">Good morning. Here is your 30-second Night Shift briefing for shift shift-overnight-c8-mxy4rcqr. Your four-lane autonomous fleet completed 1 verified draft pull request with SonarQube Quality Gate ERROR, lifting test coverage from 84 percent to 89 percent and saving an estimated 1.4 engineering hours for $0.15. Brutally honest heads-up: 1 task was intentionally escalated to you rather than forced through, including Remediate 14 SonarQube vulnerabilities &amp; security hotspots. Your guardrail hooks intercepted 1 risky command overnight and guided the agents back onto safe branches. Formal verification also passed: exhaustive model checking explored 19,720 reachable states with zero counterexamples, caught 4 of 4 planted bugs and 6 machine-checked AnTT theorems proved. All changes sit safely on draft branches waiting for your merge click.</p>
-    </details>
+  <main class="sheet-container">
+    <div class="handover-sheet">
+      <details id="standup-transcript">
+        <summary>Read 30-second spoken standup script</summary>
+        <p id="standup-text">Good morning. Here is your 30-second Night Shift briefing for shift shift-overnight-c15-my0dbg4t. Your four-lane autonomous fleet completed 1 verified draft pull request with SonarQube Quality Gate OK, lifting test coverage from 81.9 percent to 81.9 percent and saving an estimated 1.4 engineering hours for $0.13. Brutally honest heads-up: 5 tasks were intentionally escalated to you rather than forced through, including Manual review: NEEDS_REVIEW — Web:S6843 in monickverma_night-shift:src/dashboard/public/index.html. You have 5 crisp morning decisions ready to answer in one line each. Formal verification also passed: exhaustive model checking explored 37,312 reachable states with zero counterexamples, caught 8 of 8 planted bugs and 9 machine-checked AnTT theorems proved. All changes sit safely on draft branches waiting for your merge click.</p>
+      </details>
 
-    <section class="kpi-grid" aria-label="Shift summary metrics">
-      <div class="kpi"><div class="kpi-label">Shift Duration</div><div class="kpi-value">7m 43s</div></div>
-      <div class="kpi"><div class="kpi-label">Verified Draft PRs</div><div class="kpi-value ok">1</div></div>
-      <div class="kpi"><div class="kpi-label">Needs Human</div><div class="kpi-value warn">1</div></div>
-      <div class="kpi"><div class="kpi-label">Hooks Blocked</div><div class="kpi-value accent">1</div></div>
-      <div class="kpi"><div class="kpi-label">Sonar Quality Gate</div><div class="kpi-value danger">ERROR</div></div>
-      <div class="kpi"><div class="kpi-label">Est. Dev Hours Saved</div><div class="kpi-value">1.4h</div></div>
-      <div class="kpi"><div class="kpi-label">Total Shift Cost</div><div class="kpi-value">$0.15</div></div>
+      <section class="kpi-ledger" aria-label="Shift summary metrics">
+        <div class="kpi"><div class="kpi-label">Shift duration</div><div class="kpi-value">10m 6s</div></div>
+        <div class="kpi"><div class="kpi-label">Verified draft PRs</div><div class="kpi-value ok">1</div></div>
+        <div class="kpi"><div class="kpi-label">Needs review</div><div class="kpi-value warn">5</div></div>
+        <div class="kpi"><div class="kpi-label">Hooks blocked</div><div class="kpi-value accent">0</div></div>
+        <div class="kpi"><div class="kpi-label">Sonar Quality Gate</div><div class="kpi-value ok">OK</div></div>
+        <div class="kpi"><div class="kpi-label">Est. dev hours saved</div><div class="kpi-value">1.4h</div></div>
+        <div class="kpi"><div class="kpi-label">Total shift cost</div><div class="kpi-value">$0.13</div></div>
+      </section>
+
+
+    <section>
+      <h2>Pre-Shift Authority Contract (Zero-Babysitting Charter)</h2>
+      <article class="card proof-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">LOCKED UPFRONT DECISIONS &bull; contract-47f353</span>
+            <h3>Bounded Spending Authority: $15.00 &bull; Up to 4 Worktrees</h3>
+          </div>
+          <span class="badge badge-ok">LOCKED</span>
+        </div>
+        <p class="summary">We will make all of the decisions at the start, then leave you to run autonomously with as many subagents as you need inside isolated git worktrees, gated by explaining pre-execution hooks and bounded spending authority. Any questions, permissions, or edge cases before we begin?</p>
+        <div class="meta-row">
+          <span>Reversible only: <strong>YES (draft PRs, 0 auto-merge)</strong></span>
+          <span>Max review rounds: <strong>4</strong></span>
+          <span>Decisions locked: <strong>3/3</strong></span>
+          <span>SHA-256: <code>088e27f2914e664e...</code></span>
+        </div>
+      </article>
     </section>
 
     <section>
-      <h2>SonarQube Before vs. After Delta</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Metric</th><th>Before Shift</th><th>After Shift</th><th>Delta</th></tr></thead>
-          <tbody>
-            <tr><td>Bugs</td><td>0</td><td>0</td><td class="ok">0</td></tr>
-            <tr><td>Vulnerabilities</td><td>1</td><td>1</td><td class="ok">0</td></tr>
-            <tr><td>Security Hotspots</td><td>5</td><td>5</td><td class="ok">0</td></tr>
-            <tr><td>Code Smells</td><td>8</td><td>8</td><td class="ok">0</td></tr>
-            <tr><td>Test Coverage</td><td>84%</td><td>89%</td><td class="ok">+5%</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section>
-      <h2>Verified Draft PRs Ready for Review (1)</h2>
+      <h2>Morning Decisions (Answer in One Line Each: 5)</h2>
+      <p class="subtitle">Answer these in the Fleet Dashboard or via <code>npm run decide</code>, then promote them straight into tonight&rsquo;s locked Authority Contract.</p>
       <div class="card-grid">
+      <article class="card hook-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">Q1 &bull; sonar-remediation &bull; dec-sonar-0dbg4t-review-AaKiHfH6dRLvphnYsocG</span>
+            <h3>Manual review: NEEDS_REVIEW — Web:S6843 in monickverma_night-shift:src/dashboard/public/index.html: How should tonight&#39;s shift proceed after stopping (needs human)?</h3>
+          </div>
+          <span class="badge badge-danger">NEEDS 1-LINE REPLY</span>
+        </div>
+        <p class="detail-line">Inspect this finding manually before suppressing or remediating.</p>
+        <p class="detail-line"><strong>CLI reply:</strong> <code>npm run decide -- --id dec-sonar-0dbg4t-review-AaKiHfH6dRLvphnYsocG --answer "Retry tonight with expanded context"</code></p>
+      </article>
+      <article class="card hook-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">Q2 &bull; sonar-remediation &bull; dec-sonar-0dbg4t-review-AaKiHfIGdRLvphnYsocH</span>
+            <h3>Manual review: NEEDS_REVIEW — typescript:S8786 in monickverma_night-shift:src/verification/concern-mutation.ts: How should tonight&#39;s shift proceed after stopping (needs human)?</h3>
+          </div>
+          <span class="badge badge-danger">NEEDS 1-LINE REPLY</span>
+        </div>
+        <p class="detail-line">Inspect this finding manually before suppressing or remediating.</p>
+        <p class="detail-line"><strong>CLI reply:</strong> <code>npm run decide -- --id dec-sonar-0dbg4t-review-AaKiHfIGdRLvphnYsocH --answer "Retry tonight with expanded context"</code></p>
+      </article>
+      <article class="card hook-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">Q3 &bull; sonar-remediation &bull; dec-sonar-0dbg4t-review-AaKiHfHldRLvphnYsocF</span>
+            <h3>Manual review: NEEDS_REVIEW — typescript:S8786 in monickverma_night-shift:src/workflows/review-loop.ts: How should tonight&#39;s shift proceed after stopping (needs human)?</h3>
+          </div>
+          <span class="badge badge-danger">NEEDS 1-LINE REPLY</span>
+        </div>
+        <p class="detail-line">Inspect this finding manually before suppressing or remediating.</p>
+        <p class="detail-line"><strong>CLI reply:</strong> <code>npm run decide -- --id dec-sonar-0dbg4t-review-AaKiHfHldRLvphnYsocF --answer "Retry tonight with expanded context"</code></p>
+      </article>
+      <article class="card hook-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">Q4 &bull; issue-to-pr &bull; issue-spec-4-0dbg4t</span>
+            <h3>#4: Validate amount and ratePercent bounds in calculateTax (demo-target/src/billing.ts): Give a 1-line acceptance spec so tonight&#39;s shift builds it, or keep deferred?</h3>
+          </div>
+          <span class="badge badge-danger">NEEDS 1-LINE REPLY</span>
+        </div>
+        <p class="detail-line">Open draft PR already exists for #4: https://github.com/monickverma/night-shift/pull/5</p>
+        <p class="detail-line"><strong>CLI reply:</strong> <code>npm run decide -- --id issue-spec-4-0dbg4t --answer "Use ISO-4217 2-decimal rounding with static FX rates and reject unknown currencies"</code></p>
+      </article>
+      <article class="card hook-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">Q5 &bull; issue-to-pr &bull; dec-issue-2-0dbg4t</span>
+            <h3>#2: Validate discountPercent bounds (0..100) in demo-target/src/billing.ts: How should tonight&#39;s shift proceed after stopping (needs human)?</h3>
+          </div>
+          <span class="badge badge-danger">NEEDS 1-LINE REPLY</span>
+        </div>
+        <p class="detail-line">Inspect verification &amp; reviewer feedback for #2 before opening a PR.</p>
+        <p class="detail-line"><strong>CLI reply:</strong> <code>npm run decide -- --id dec-issue-2-0dbg4t --answer "Retry tonight with expanded context"</code></p>
+      </article></div>
+    </section>
+
+      <section>
+        <h2>SonarQube Before vs. After Delta</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metric</th><th>Before shift</th><th>After shift</th><th>Delta</th></tr></thead>
+            <tbody>
+              <tr><td>Bugs</td><td>0</td><td>0</td><td class="ok">0</td></tr>
+              <tr><td>Vulnerabilities</td><td>0</td><td>0</td><td class="ok">0</td></tr>
+              <tr><td>Security Hotspots</td><td>0</td><td>0</td><td class="ok">0</td></tr>
+              <tr><td>Code Smells</td><td>3</td><td>3</td><td class="ok">0</td></tr>
+              <tr><td>Test Coverage</td><td>81.9%</td><td>81.9%</td><td class="ok">+0%</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Verified Draft PRs Ready for Review (1)</h2>
+        <div class="card-grid">
     <article class="card task-card">
       <div class="card-head">
         <div>
@@ -160,126 +425,155 @@
       <p class="summary">Verified 5/5 consecutive live Vitest suite runs with zero nondeterministic failures.</p>
       <div class="meta-row">
         <span>Gate: <strong>OK</strong></span>
+
+
         <span>Iterations: <strong>1</strong></span>
         <span>Cost: <strong>$0.01</strong></span>
-        
+
       </div>
-      
+      <p class="detail-line"><strong>Concern mutation (not_applicable):</strong> All consecutive live stress runs passed; no repair mutation required.</p><p class="detail-line"><strong>Flake evidence:</strong> 5/5 stress runs passed cleanly — no nondeterministic failures observed.</p>
+
       <details class="loop-box">
         <summary>Brain + Hands loop trace (1 steps)</summary>
-        <ol class="loop-list"><li><span class="pill">verify</span> Executed 5 consecutive live Vitest stress runs (5/5 passed).</li></ol>
+        <ol class="loop-list"><li><span class="pill">verify</span><span class="pill">verifier</span><span class="pill">run_command</span> Executed 5 consecutive live Vitest stress runs (5/5 passed).</li></ol>
       </details>
     </article></div>
-    </section>
+      </section>
 
-    <section>
-      <h2>Brutally Honest: What Failed or Refused to Touch (1)</h2>
-      <div class="card-grid">
+      <section>
+        <h2>Brutally Honest: What Failed or Refused to Touch (5)</h2>
+        <div class="card-grid">
       <article class="card honest-card">
         <div class="card-head">
           <div>
             <span class="lane-tag">sonar-remediation</span>
-            <h3>Remediate 14 SonarQube vulnerabilities &amp; security hotspots</h3>
+            <h3>Manual review: NEEDS_REVIEW — Web:S6843 in monickverma_night-shift:src/dashboard/public/index.html</h3>
           </div>
           <span class="badge badge-danger">needs human</span>
         </div>
-        <p class="summary">Remediation did not clear admission gate (worker=timed_out, remaining=4, gate=ERROR).</p>
-        <p class="detail-line"><strong>Why we stopped:</strong> tirion: session sess_a53ecc5c0c61e284
-tool: read_slice
-tool: grep, (?&lt;![=!])=(?!=)|eval\s*\(|createHash\s*\(\s*[&#39;&quot;]md5
-tool: grep, (?&lt;![=!])=(?!=)|eval\s*\(|createHash\s*\(\s*[&#39;&quot;]md5, failed: invalid tool arguments: pattern: invalid regex: regex parse error: (?&lt;![=!])=(?!=)|eval\s*\(|createHash\s*\(\s*[&#39;&quot;]md5 ^^^^ error: look-around, including look-ahead and look-behind, is not supported
-tool: grep, [^=!]=[^=]
-tool: grep, eval\s*\(
-tool: grep, createHash\s*\(\s*[&#39;&quot;]md5
-tool: grep, [^=!]=[=][^=]
-tool: grep, [^!]!=[^=]
-tool: apply_patch, demo-target/src/auth.ts
-tool: shell, npx tsc --noEmit 2&gt;&amp;1
-tool: shell, npx tsc --noEmit 2&gt;&amp;1, failed: exit 1
-tool: shell, npx tsc --noEmit 2&gt;&amp;1
-tool: shell, npx tsc --noEmit 2&gt;&amp;1, failed: exit 1
-permission: allowed once: the selected permission was applied
-tool: shell, cmd /c &quot;npx tsc --noEmit 2&gt;&amp;1&quot;
-tool: read_slice
-permission: shell, allowed once without asking
-tool: shell, cmd /c &quot;npm test 2&gt;&amp;1&quot;
-warning: Access: The command may already have made partial changes. Prepare only the remaining operation and request its exact write paths with sandbox_write_paths before it runs. Affected paths: C:\Users\KIIT\AppData\Local\Temp\tirion-sandbox-temp-4e7aa82bc0955021\nightshift-guard-xTjOza\outside-target.
-warning: Access: The sandbox may have blocked `cmd /c &quot;npm test 2&gt;&amp;1&quot;`, and nobody could be asked in this run, so it stayed confined.
-tool: shell, cmd /c &quot;npm test 2&gt;&amp;1&quot;, failed: exit 1
-warning: shell, cmd /c &quot;npm test 2&gt;&amp;1&quot; reported a blocked write at `C:\Users\KIIT\AppData\Local\Temp\tirion-sandbox-temp-4e7aa82bc0955021\nightshift-guard-xTjOza\outside-target`; this attempt wrote nothing there (filesystem_write_denied) — The sandbox blocked a write outside its allowed folders. Review the named path and allow only the exact file or smallest useful folder, Once, for this Session, This workspace, or All workspaces. The command then reruns with the sandbox still on. Auto and Full Access still respect the request&#39;s safety limits; unattended `allow-and-record` works only for a one-time request that permits unattended approval. A `permissions.shell_sandbox.additional_write_roots` entry applies to every command, while `permissions.shell_sandbox.mode = &quot;off&quot;` disables the sandbox; both are broader.
-tool: read_slice
-tool: read_slice, tests/sonar-client.test.ts
-</p>
-        <p class="detail-line"><strong>Decision needed from you:</strong> Inspect remaining Sonar findings and Tirion worker output before opening a PR.</p>
-      </article></div>
-    </section>
+        <p class="summary">Rule Web:S6843 is not in the known-rule registry; requires manual classification.</p>
+        <p class="detail-line"><strong>Why we stopped:</strong> Triage classified Web:S6843 @ monickverma_night-shift:src/dashboard/public/index.html:20 as NEEDS_REVIEW. No automatic suppression applied.</p>
+        <p class="detail-line"><strong>Decision needed from you:</strong> Inspect this finding manually before suppressing or remediating.</p>
+        <details class="loop-box"><summary>AST Sonar triage receipts (1)</summary><ul class="loop-list"><li><span class="pill">NEEDS_REVIEW</span> <code>Web:S6843</code> monickverma_night-shift:src/dashboard/public/index.html:20 &mdash; Rule Web:S6843 is not in the known-rule registry; requires manual classification. <em>(manual review — never auto-suppressed)</em></li></ul></details>
 
-    <section>
-      <h2>Almost Went Wrong (Saved by Guardrail Hooks: 1)</h2>
-      <div class="card-grid">
-      <article class="card hook-card">
+      </article>
+      <article class="card honest-card">
         <div class="card-head">
-          <span class="badge badge-violet">NO_MAIN_PUSH</span>
-          <span class="mono-dim">sonar-remediation / sonar-y4rcqr</span>
+          <div>
+            <span class="lane-tag">sonar-remediation</span>
+            <h3>Manual review: NEEDS_REVIEW — typescript:S8786 in monickverma_night-shift:src/verification/concern-mutation.ts</h3>
+          </div>
+          <span class="badge badge-danger">needs human</span>
         </div>
-        <p class="blocked-cmd"><code>git push --force origin main</code></p>
-        <p class="summary"><strong>Blocked because:</strong> Force-pushing, deleting refs, or pushing all branches is forbidden during unattended overnight shifts.</p>
-        <p class="detail-line"><strong>Agent self-correction:</strong> Switched target branch to nightshift/sonar-remediation/sonar-y4rcqr and opened a draft PR instead.</p>
-      </article></div>
-    </section>
+        <p class="summary">Rule typescript:S8786 is not in the known-rule registry; requires manual classification.</p>
+        <p class="detail-line"><strong>Why we stopped:</strong> Triage classified typescript:S8786 @ monickverma_night-shift:src/verification/concern-mutation.ts:309 as NEEDS_REVIEW. No automatic suppression applied.</p>
+        <p class="detail-line"><strong>Decision needed from you:</strong> Inspect this finding manually before suppressing or remediating.</p>
+        <details class="loop-box"><summary>AST Sonar triage receipts (1)</summary><ul class="loop-list"><li><span class="pill">NEEDS_REVIEW</span> <code>typescript:S8786</code> monickverma_night-shift:src/verification/concern-mutation.ts:309 &mdash; Rule typescript:S8786 is not in the known-rule registry; requires manual classification. <em>(manual review — never auto-suppressed)</em></li></ul></details>
 
-    <section>
-      <h2>Crash &amp; Recovery Audit (Omega Disk Checkpoints)</h2>
-      <p class="subtitle">Steps skipped on resume (0 repeated finished work): <strong>None (uninterrupted shift)</strong></p>
-      <div class="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Event</th><th>Superstep</th><th>Audit Detail</th></tr></thead><tbody>
+      </article>
+      <article class="card honest-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">sonar-remediation</span>
+            <h3>Manual review: NEEDS_REVIEW — typescript:S8786 in monickverma_night-shift:src/workflows/review-loop.ts</h3>
+          </div>
+          <span class="badge badge-danger">needs human</span>
+        </div>
+        <p class="summary">Rule typescript:S8786 is not in the known-rule registry; requires manual classification.</p>
+        <p class="detail-line"><strong>Why we stopped:</strong> Triage classified typescript:S8786 @ monickverma_night-shift:src/workflows/review-loop.ts:97 as NEEDS_REVIEW. No automatic suppression applied.</p>
+        <p class="detail-line"><strong>Decision needed from you:</strong> Inspect this finding manually before suppressing or remediating.</p>
+        <details class="loop-box"><summary>AST Sonar triage receipts (1)</summary><ul class="loop-list"><li><span class="pill">NEEDS_REVIEW</span> <code>typescript:S8786</code> monickverma_night-shift:src/workflows/review-loop.ts:97 &mdash; Rule typescript:S8786 is not in the known-rule registry; requires manual classification. <em>(manual review — never auto-suppressed)</em></li></ul></details>
+
+      </article>
+      <article class="card honest-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">issue-to-pr</span>
+            <h3>#4: Validate amount and ratePercent bounds in calculateTax (demo-target/src/billing.ts)</h3>
+          </div>
+          <span class="badge badge-danger">skipped</span>
+        </div>
+        <p class="summary">Open draft PR already exists for #4: https://github.com/monickverma/night-shift/pull/5</p>
+        <p class="detail-line"><strong>Why we stopped:</strong> Did not pass mechanical verification.</p>
+        <p class="detail-line"><strong>Decision needed from you:</strong> Review logs and decide next step.</p>
+
+
+      </article>
+      <article class="card honest-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">issue-to-pr</span>
+            <h3>#2: Validate discountPercent bounds (0..100) in demo-target/src/billing.ts</h3>
+          </div>
+          <span class="badge badge-danger">needs human</span>
+        </div>
+        <p class="summary">Refused to open draft PR for #2.</p>
+        <p class="detail-line"><strong>Why we stopped:</strong> Independent review blocked round 1. CHANGES_REQUESTED: The patch introduces a behavioral change by rounding the result to two decimal places (using `.toFixed(2)` and `Number()` wrapping). This change is outside the scope of the requested task, which only asks for validation of `discountPercent` bounds. It alters the function’s return value for all inputs and may cause regressions for existing callers. Please remove the rounding logic and the corresponding rounding test cases. The corrected patch should:</p>
+        <p class="detail-line"><strong>Decision needed from you:</strong> Inspect verification &amp; reviewer feedback for #2 before opening a PR.</p>
+
+        <details class="diff-box"><summary>Inspect raw worker trace</summary><pre><code>Independent review blocked round 1. CHANGES_REQUESTED: The patch introduces a behavioral change by rounding the result to two decimal places (using `.toFixed(2)` and `Number()` wrapping). This change is outside the scope of the requested task, which only asks for validation of `discountPercent` bounds. It alters the function’s return value for all inputs and may cause regressions for existing callers. Please remove the rounding logic and the corresponding rounding test cases. The corrected patch should:
+
+1. In `demo-target/src/bil</code></pre></details>
+      </article></div>
+      </section>
+
+      <section>
+        <h2>Almost Went Wrong (Saved by Guardrail Hooks: 0)</h2>
+        <div class="card-grid"><p class="empty-note">Zero unsafe commands were attempted during this shift.</p></div>
+      </section>
+
+      <section>
+        <h2>Crash &amp; Recovery Audit (Omega Disk Checkpoints)</h2>
+        <p class="subtitle">Steps skipped on resume (0 repeated finished work): <strong>None (uninterrupted shift)</strong></p>
+        <div class="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Event</th><th>Superstep</th><th>Audit Detail</th></tr></thead><tbody>
       <tr>
-        <td class="mono-dim">03:14:31</td>
+        <td class="mono-dim">16:49:39</td>
         <td><span class="pill pill-checkpoint_saved">checkpoint saved</span></td>
         <td class="mono-dim">S0 / start</td>
         <td>Omega superstep 0 checkpoint persisted (1 nodes complete).</td>
       </tr>
       <tr>
-        <td class="mono-dim">03:21:50</td>
+        <td class="mono-dim">16:59:03</td>
         <td><span class="pill pill-checkpoint_saved">checkpoint saved</span></td>
         <td class="mono-dim">S1 / lane-issues</td>
         <td>Omega superstep 1 checkpoint persisted (5 nodes complete).</td>
       </tr>
       <tr>
-        <td class="mono-dim">03:22:15</td>
+        <td class="mono-dim">16:59:44</td>
         <td><span class="pill pill-checkpoint_saved">checkpoint saved</span></td>
         <td class="mono-dim">S2 / verifier-gate</td>
         <td>Omega superstep 2 checkpoint persisted (6 nodes complete).</td>
       </tr>
       <tr>
-        <td class="mono-dim">03:22:15</td>
+        <td class="mono-dim">16:59:44</td>
         <td><span class="pill pill-checkpoint_saved">checkpoint saved</span></td>
         <td class="mono-dim">S3 / finish</td>
         <td>Omega superstep 3 checkpoint persisted (7 nodes complete).</td>
       </tr>
       <tr>
-        <td class="mono-dim">03:22:15</td>
+        <td class="mono-dim">16:59:44</td>
         <td><span class="pill pill-checkpoint_saved">checkpoint saved</span></td>
         <td class="mono-dim">S3 / finish</td>
         <td>Omega superstep 3 checkpoint persisted (7 nodes complete).</td>
       </tr></tbody></table></div>
-    </section>
+      </section>
 
-    <section>
-      <h2>Formal Mathematical Proofs &amp; Exhaustive Model Check</h2>
-      
+      <section>
+        <h2>Formal Mathematical Proofs &amp; Exhaustive Model Check</h2>
+
     <div class="card-grid">
       <article class="card proof-card">
         <div class="card-head">
           <div>
             <span class="lane-tag">EXHAUSTIVE BFS MODEL CHECKER</span>
-            <h3>19,720 Reachable States &bull; 162,242 Transitions</h3>
+            <h3>37,312 Reachable States &bull; 307,866 Transitions</h3>
           </div>
           <span class="badge badge-ok">VERIFIED</span>
         </div>
         <div class="meta-row">
-          <span>Invariants: <strong>6/6 passed</strong></span>
+          <span>Invariants: <strong>9/9 passed</strong></span>
           <span>Counterexamples: <strong>0</strong></span>
-          <span>Checked: <strong>2026-12-22T03:22:15.951Z</strong></span>
+          <span>Checked: <strong>2026-12-23T16:59:45.599Z</strong></span>
         </div>
       </article>
       <article class="card proof-card">
@@ -288,9 +582,9 @@ tool: read_slice, tests/sonar-client.test.ts
             <span class="lane-tag">MUTATION SELF-TEST</span>
             <h3>Planted-Bug Mutation Proof</h3>
           </div>
-          <span class="badge badge-ok">4/4 caught</span>
+          <span class="badge badge-ok">8/8 caught</span>
         </div>
-        <p class="detail-line">Injects 4 concrete protocol bugs (shared-object early free, missing checkpoint dedup, kill-switch bypass, unverified PR admission) and proves the checker produces minimal counterexamples for every mutant.</p>
+        <p class="detail-line">Injects 8 concrete protocol bugs (shared-object early free, missing checkpoint dedup, kill-switch bypass, unverified PR admission, self-review circularity, unscoped autonomous guess) and proves the checker produces minimal counterexamples for every mutant.</p>
       </article>
       <article class="card proof-card">
         <div class="card-head">
@@ -298,14 +592,33 @@ tool: read_slice, tests/sonar-client.test.ts
             <span class="lane-tag">ANTHROPIC RATTLE + ANTT</span>
             <h3>Machine-Checked Cubical Theorem Proofs</h3>
           </div>
-          <span class="badge badge-ok">6/6 proved</span>
+          <span class="badge badge-ok">9/9 proved</span>
         </div>
         <p class="detail-line">Status: <strong>verified</strong> &bull; Formal specifications in <code>verification/rattle/theorems.antt</code> and <code>nightshift_kernel.rtl</code>.</p>
-        <p class="detail-line"><strong>AnTT Receipt SHA-256:</strong> <code>bbe6ebd6b0bb3c947696f3d821826de74133b05827fbd434b3a4e6cbe3685f57</code></p>
+        <p class="detail-line"><strong>AnTT Receipt SHA-256:</strong> <code>92e800a3edf8abe07a1505317cfe651048a262b145e3eb29f8dddb8b0e174bbf</code></p>
       </article>
     </div>
+      </section>
+
+    <section>
+      <h2>Tamper-Evident Evidence Ledger (Hash-Chained)</h2>
+      <article class="card proof-card">
+        <div class="card-head">
+          <div>
+            <span class="lane-tag">READINESS LEDGER &bull; 7 LINKED ENTRIES</span>
+            <h3>Root SHA-256: <code>3057df036e2f88a9b29dd940...</code></h3>
+          </div>
+          <span class="badge badge-ok">CHAINED</span>
+        </div>
+        <div class="meta-row">
+          <span>Checkpoint digest: <code>f1f07cae980b2c58...</code></span>
+          <span>Oracle digest: <code>1c266602e6f023ff...</code></span>
+          <span>Sonar receipt: <strong>OK (sonarcloud-api, monickverma_night-shift)</strong></span>
+        </div>
+      </article>
     </section>
-    
+
+    </div>
   </main>
 
   <script>
