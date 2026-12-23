@@ -13,6 +13,8 @@ Night Shift turns a repository's overnight maintenance backlog into verified, hu
 
 ## Architecture
 
+[Open the interactive architecture map](https://monickverma.github.io/night-shift/night-shift-architecture.html)
+
 ```text
 NIGHT SHIFT ORCHESTRATOR (@future-agi/omega-core AgentWorkflowRunner + sync checkpoints)
   ├── Lane 1: sonar-remediation  -> SonarQube bugs, vulnerabilities & security hotspots
