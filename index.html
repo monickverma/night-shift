@@ -1,0 +1,1393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Night Shift — Explainer and Architecture Manual</title>
+<style>
+  /* Hallmark v2.0.0 | theme: Watch Dispatch Desk (project-native slate and amber) | genre: technical-manual | scope: app
+   * Critique: Removed purple-glow SaaS clichés, uppercase tracked eyebrows, numbered pills, side-tab rounded boxes, middle-dot meta strings, and sub-12px labels. Replaced with architectural hairlines, warm chalk ink on observatory slate, single amber signal, real type scale, and high-contrast controls. */
+
+  :root {
+    --ground: #0e1419;
+    --surface: #141c23;
+    --surface-raised: #1a242d;
+    --well: #090e12;
+    --line: #25323d;
+    --line-strong: #394b5a;
+
+    --ink: #eef1ec;
+    --ink-soft: #c0cad0;
+    --ink-muted: #8f9ea7;
+
+    --signal: #e5a035;
+    --signal-ink: #171003;
+    --signal-tint: #231c10;
+    --signal-line: #6b4c18;
+
+    --trace: #6ab5d6;
+    --trace-tint: #102029;
+    --trace-line: #2d596e;
+
+    --safe: #49c28a;
+    --safe-tint: #0f211b;
+    --safe-line: #245742;
+
+    --alert: #e0726b;
+    --alert-tint: #241413;
+
+    --font-display: "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    --font-body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --font-code: "Cascadia Code", Consolas, ui-monospace, monospace;
+
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --max-w: 1160px;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.55;
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--signal);
+    outline-offset: 2px;
+  }
+
+  .shell {
+    max-width: var(--max-w);
+    margin: 0 auto;
+    padding: 20px 24px 72px;
+  }
+
+  /* Header */
+  header.topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 28px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: none;
+    border: none;
+    color: var(--ink);
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+  }
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-raised);
+    border: 1px solid var(--line-strong);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-family: var(--font-display);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.1;
+  }
+  .brand-sub {
+    font-size: 13px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+
+  nav.tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  button.tab {
+    appearance: none;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--ink-soft);
+    font-family: var(--font-body);
+    font-size: 14px;
+    font-weight: 500;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  button.tab:hover { background: var(--surface); color: var(--ink); }
+  button.tab.active {
+    background: var(--surface-raised);
+    color: var(--ink);
+    border-color: var(--line-strong);
+  }
+  button.tab.theorem.active {
+    background: var(--signal-tint);
+    border-color: var(--signal-line);
+    color: var(--signal);
+  }
+
+  .btn-util {
+    appearance: none;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    color: var(--ink-soft);
+    font-family: var(--font-body);
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+  }
+  .btn-util:hover { border-color: var(--ink-soft); color: var(--ink); }
+  .btn-util.active {
+    background: var(--signal);
+    border-color: var(--signal);
+    color: var(--signal-ink);
+  }
+
+  /* Breadcrumb row */
+  .crumb-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 24px;
+    min-height: 28px;
+    font-size: 13.5px;
+    color: var(--ink-muted);
+  }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .crumbs button {
+    background: none;
+    border: none;
+    color: var(--ink-soft);
+    font-family: var(--font-body);
+    font-size: 13.5px;
+    padding: 2px 4px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: var(--line-strong);
+  }
+  .crumbs button:hover { color: var(--ink); text-decoration-color: var(--signal); }
+  .crumbs .current { color: var(--ink); font-weight: 500; }
+  .kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    color: var(--ink-soft);
+    background: var(--surface);
+    font-size: 12.5px;
+  }
+
+  body.presenter header.topbar nav.tabs,
+  body.presenter .kbd-hint { display: none; }
+
+  /* View heading */
+  .view-head {
+    max-width: 760px;
+    margin-bottom: 28px;
+  }
+  .view-head h1, .view-head h2 {
+    font-family: var(--font-display);
+    font-size: clamp(32px, 4vw, 46px);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.08;
+    margin: 0 0 12px;
+    overflow-wrap: break-word;
+    min-width: 0;
+  }
+  .view-head p {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 16.5px;
+    line-height: 1.6;
+  }
+
+  h2.subhead, h3.subhead {
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 36px 0 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  /* Metrics ledger (single flat strip, hairline dividers — no nested card boxes) */
+  .metrics-ledger {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    margin: 24px 0 28px;
+  }
+  .metric {
+    padding: 16px 18px 16px 0;
+    border-right: 1px solid var(--line);
+    padding-left: 18px;
+  }
+  .metric:first-child { padding-left: 0; }
+  .metric:last-child { border-right: none; }
+  .metric .num {
+    font-family: var(--font-display);
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.08;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+  .metric.signal .num { color: var(--signal); }
+  .metric.safe .num { color: var(--safe); }
+  .metric.trace .num { color: var(--trace); }
+  .metric .lbl {
+    font-size: 13px;
+    color: var(--ink-muted);
+    margin-top: 4px;
+  }
+  @media (max-width: 720px) {
+    .metric { border-right: none; border-bottom: 1px solid var(--line); padding-left: 0; }
+    .metric:last-child { border-bottom: none; }
+  }
+
+  /* SVG Drafting Plate */
+  .plate {
+    background: var(--well);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 20px;
+    overflow-x: auto;
+  }
+  .plate svg {
+    width: 100%;
+    min-width: 760px;
+    height: auto;
+    display: block;
+  }
+  .topo-node {
+    cursor: pointer;
+    transition: transform 150ms ease;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  .topo-node:hover { transform: translateY(-2px); }
+  .topo-node:hover .node-rect { stroke: var(--signal); }
+  .topo-node.trace:hover .node-rect { stroke: var(--trace); }
+  .topo-node.safe:hover .node-rect { stroke: var(--safe); }
+  .topo-node:focus-visible { outline: none; }
+  .topo-node:focus-visible .node-rect { stroke: var(--signal); stroke-width: 2.5; }
+  .flow-dash {
+    stroke-dasharray: 6 6;
+    animation: dashMove 1.8s linear infinite;
+  }
+  @keyframes dashMove { to { stroke-dashoffset: -24; } }
+
+  /* Row lists & selectable grids */
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 12px; }
+  .grid-5 { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; }
+
+  .item {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+  button.item {
+    appearance: none;
+    width: 100%;
+    text-align: left;
+    color: inherit;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  button.item:hover { border-color: var(--line-strong); background: var(--surface-raised); }
+  button.item.selected {
+    border-color: var(--signal);
+    background: var(--signal-tint);
+  }
+  button.item.selected.trace {
+    border-color: var(--trace);
+    background: var(--trace-tint);
+  }
+  button.item.selected.safe {
+    border-color: var(--safe);
+    background: var(--safe-tint);
+  }
+
+  .item-kicker {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    margin-bottom: 6px;
+  }
+  .item-kicker.signal { color: var(--signal); }
+  .item-kicker.trace { color: var(--trace); }
+  .item-kicker.safe { color: var(--safe); }
+
+  .item h3, .item h4 {
+    font-family: var(--font-display);
+    font-size: 19px;
+    font-weight: 600;
+    margin: 0 0 6px;
+    line-height: 1.25;
+  }
+  .item p {
+    margin: 0;
+    font-size: 14.5px;
+    color: var(--ink-soft);
+    line-height: 1.5;
+  }
+  .item .ref {
+    margin-top: 10px;
+    font-family: var(--font-code);
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  /* Detail panel (clean full hairline + tonal surface — zero side-tab bar) */
+  .detail-panel {
+    margin-top: 14px;
+    background: var(--surface-raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    padding: 20px 22px;
+  }
+  .detail-panel.signal { border-color: var(--signal-line); background: var(--signal-tint); }
+  .detail-panel.trace { border-color: var(--trace-line); background: var(--trace-tint); }
+  .detail-panel.safe { border-color: var(--safe-line); background: var(--safe-tint); }
+  .detail-panel h4 {
+    font-family: var(--font-display);
+    font-size: 20px;
+    font-weight: 600;
+    margin: 0 0 6px;
+  }
+  .detail-panel p { margin: 0 0 10px; font-size: 15px; color: var(--ink-soft); line-height: 1.58; }
+  .detail-panel code {
+    font-family: var(--font-code);
+    font-size: 13px;
+    color: var(--trace);
+  }
+
+  /* Sequence steps */
+  .seq-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  button.seq-step {
+    appearance: none;
+    text-align: left;
+    color: inherit;
+    font-family: inherit;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 14px 15px;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+  button.seq-step:hover { border-color: var(--line-strong); background: var(--surface-raised); }
+  button.seq-step.active { border-color: var(--signal); background: var(--signal-tint); }
+  .seq-step .st-title {
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 600;
+    margin-bottom: 4px;
+  }
+  .seq-step .st-sub { font-size: 13.5px; color: var(--ink-soft); line-height: 1.4; }
+
+  /* Two-layer lock strip */
+  .lock-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 12px;
+    margin-top: 12px;
+  }
+  .lock-box {
+    background: var(--well);
+    border: 1px solid var(--trace-line);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+  }
+  .lock-box strong {
+    display: block;
+    font-family: var(--font-code);
+    font-size: 14px;
+    color: var(--trace);
+    margin-bottom: 6px;
+  }
+  .lock-box span { font-size: 15px; color: var(--ink); }
+
+  /* Controls */
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  button.ctrl {
+    appearance: none;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 14px;
+    font-weight: 500;
+    padding: 9px 14px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+  }
+  button.ctrl:hover { border-color: var(--ink-soft); }
+  button.ctrl.primary {
+    background: var(--signal);
+    border-color: var(--signal);
+    color: var(--signal-ink);
+    font-weight: 600;
+  }
+  button.ctrl.clean.active {
+    background: var(--safe-tint);
+    border-color: var(--safe);
+    color: var(--safe);
+  }
+  button.ctrl.bug.active {
+    background: var(--signal-tint);
+    border-color: var(--signal);
+    color: var(--signal);
+  }
+
+  /* Theorem 9 simulator */
+  .sim-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    gap: 16px;
+  }
+  @media (max-width: 820px) { .sim-grid { grid-template-columns: 1fr; } }
+
+  .input-ledger {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .toggle-row:last-child { border-bottom: none; }
+  .toggle-row label {
+    font-family: var(--font-code);
+    font-size: 13.5px;
+    color: var(--ink);
+  }
+  .toggle-row small {
+    display: block;
+    font-family: var(--font-body);
+    font-size: 13px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+  .toggle-row input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--signal);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .toggle-row select {
+    background: var(--well);
+    color: var(--ink);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-family: var(--font-code);
+    font-size: 13px;
+  }
+
+  .output-sheet {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--well);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .out-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    font-family: var(--font-code);
+    font-size: 13.5px;
+  }
+  .out-row:last-of-type { border-bottom: none; }
+  .val-true { color: var(--safe); font-weight: 600; }
+  .val-false { color: var(--ink-muted); }
+  .val-signal { color: var(--signal); font-weight: 600; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    padding: 8px 14px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td {
+    text-align: left;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    background: var(--surface-raised);
+  }
+  tr:last-child td { border-bottom: none; }
+  code { font-family: var(--font-code); font-size: 13px; color: var(--trace); }
+
+  .note {
+    font-size: 14px;
+    color: var(--ink-muted);
+    margin-top: 14px;
+    line-height: 1.55;
+    max-width: 820px;
+  }
+
+  /* Rules list without numbered pills */
+  .rule-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px;
+  }
+  .rule-row {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+  }
+  .rule-row code { display: block; color: var(--ink); font-weight: 600; margin-bottom: 6px; font-size: 13.5px; }
+  .rule-row p { margin: 0; font-size: 14px; color: var(--ink-soft); }
+
+  .view { display: none; }
+  .view.active { display: block; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .flow-dash { animation: none; stroke-dasharray: none; }
+    .topo-node, button.tab, button.btn-util, button.item, button.seq-step, button.ctrl { transition: none; }
+  }
+
+  .share-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+    gap: 32px;
+    align-items: center;
+    padding: 0 0 32px;
+    margin-bottom: 24px;
+    border-bottom: 1px solid var(--line);
+  }
+  @media (max-width: 820px) { .share-hero { grid-template-columns: 1fr; } }
+  .share-video-wrap {
+    aspect-ratio: 9 / 16;
+    max-width: 320px;
+    width: 100%;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: var(--well);
+    border: 1px solid var(--line-strong);
+  }
+  .share-video-wrap video { width: 100%; height: 100%; display: block; object-fit: cover; }
+  .share-copy h1 {
+    font-family: var(--font-display);
+    font-size: clamp(32px, 4.2vw, 48px);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.06;
+    margin: 0 0 14px;
+    overflow-wrap: break-word;
+    min-width: 0;
+  }
+  .share-copy p {
+    margin: 0 0 22px;
+    color: var(--ink-soft);
+    font-size: 16.5px;
+    line-height: 1.6;
+    max-width: 560px;
+  }
+  .share-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .btn-primary {
+    appearance: none;
+    background: var(--signal);
+    border: 1px solid var(--signal);
+    color: var(--signal-ink);
+    font-family: var(--font-body);
+    font-size: 14.5px;
+    font-weight: 600;
+    padding: 11px 18px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  .btn-primary:hover { background: var(--ink); border-color: var(--ink); }
+  .share-meta {
+    margin-top: 16px;
+    font-size: 13px;
+    color: var(--ink-muted);
+  }
+
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <button class="brand" data-go="overview" type="button">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M8 2L14 5.2L8 8.4L2 5.2L8 2Z" fill="#e5a035"/>
+          <path d="M2.5 8.5L8 11.4L13.5 8.5" stroke="#c0cad0" stroke-width="1.35" stroke-linecap="round"/>
+          <path d="M2.5 11.5L8 14.4L13.5 11.5" stroke="#8f9ea7" stroke-width="1.35" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span>
+        <span class="brand-title" style="display:block;">Night Shift</span>
+        <span class="brand-sub" style="display:block;">Architecture manual</span>
+      </span>
+    </button>
+
+    <nav class="tabs" aria-label="Architecture sections">
+      <button class="tab active" data-go="overview" type="button">Overview</button>
+      <button class="tab" data-go="pillar1" type="button">Day 90 loop</button>
+      <button class="tab" data-go="pillar2" type="button">Control plane</button>
+      <button class="tab" data-go="pillar3" type="button">BFS checker</button>
+      <button class="tab theorem" data-go="pillar4" type="button">AnTT and Theorem 9</button>
+      <button class="tab" data-go="synthv2" type="button">SYNTH-V2</button>
+      <button class="tab" data-go="evidence" type="button">Evidence</button>
+    </nav>
+
+    <button class="btn-util" id="btnPresenter" type="button" title="Toggle presenter view (F)">Presenter</button>
+  </header>
+
+  
+  <section class="share-hero" id="video-hero" aria-label="Explainer video">
+    <div class="share-video-wrap">
+      <video controls playsinline preload="metadata" poster="poster.jpg" src="night-shift-explainer.mp4"></video>
+    </div>
+    <div class="share-copy">
+      <h1>37,312 modeled states. Zero babysitting.</h1>
+      <p>Watch the 100-second Night Shift explainer, then open any pillar, safeguard, or Theorem 9 below to inspect how the runtime and proofs connect.</p>
+      <div class="share-actions">
+        <button class="btn-primary" data-go="pillar4" type="button">Open Theorem 9</button>
+        <button class="btn-util" data-go="pillar3" type="button">Interactive BFS checker</button>
+        <button class="btn-util" data-go="overview" type="button">Jump to topology</button>
+      </div>
+      <div class="share-meta">1080×1920 at 30 fps (19.6 MB sibling MP4). Verified baseline: 37,312 states, 9/9 invariants, 8/8 planted bugs, 2,184 equations.</div>
+    </div>
+  </section>
+
+  <div class="crumb-row">
+    <div class="crumbs" id="crumbs"></div>
+    <div class="kbd-hint">Keys <span class="kbd">Left</span> <span class="kbd">Right</span> switch sections, <span class="kbd">Esc</span> step back, <span class="kbd">F</span> presenter</div>
+  </div>
+
+  <!-- OVERVIEW -->
+  <section class="view active" id="view-overview">
+    <div class="view-head">
+      <h2>One overnight loop, verified at the gates</h2>
+      <p>Select any pillar, safeguard, or Theorem 9 to open its detail view, then step back to the wide topology. Counts come from this checkout's live <code>npm run verify-proofs</code> run (650 ms, exit 0).</p>
+    </div>
+
+    <div class="metrics-ledger">
+      <div class="metric"><div class="num">37,312</div><div class="lbl">BFS states explored</div></div>
+      <div class="metric trace"><div class="num">307,866</div><div class="lbl">Transitions checked</div></div>
+      <div class="metric safe"><div class="num">9 / 9</div><div class="lbl">Invariants holding</div></div>
+      <div class="metric signal"><div class="num">8 / 8</div><div class="lbl">Planted bugs caught</div></div>
+      <div class="metric"><div class="num">2,184</div><div class="lbl">AnTT refl equations</div></div>
+      <div class="metric"><div class="num">107 / 0</div><div class="lbl">Admitted / holes</div></div>
+    </div>
+
+    <div class="plate">
+      <svg viewBox="0 0 1080 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Night Shift connected architecture topology">
+        <defs>
+          <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#6ab5d6"/>
+          </marker>
+          <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#e5a035"/>
+          </marker>
+        </defs>
+
+        <!-- Main runtime flow -->
+        <path d="M 284 108 L 348 108" fill="none" stroke="#6ab5d6" stroke-width="2" class="flow-dash" marker-end="url(#arrSlate)"/>
+        <path d="M 730 108 L 794 108" fill="none" stroke="#6ab5d6" stroke-width="2" class="flow-dash" marker-end="url(#arrSlate)"/>
+
+        <!-- Return loop: Morning Decisions promote into next contract -->
+        <path d="M 922 54 C 922 14, 157 14, 157 54" fill="none" stroke="#e5a035" stroke-width="1.6" class="flow-dash" marker-end="url(#arrAmber)"/>
+        <rect x="405" y="10" width="270" height="24" rx="4" fill="#17140d" stroke="#6b4c18"/>
+        <text x="540" y="26" text-anchor="middle" fill="#e5a035" font-size="12" font-family="Segoe UI, sans-serif">Promote one-line answers to next contract</text>
+
+        <!-- Verification links -->
+        <path d="M 220 242 C 220 198, 455 198, 455 162" fill="none" stroke="#6ab5d6" stroke-width="1.5" stroke-opacity="0.75" class="flow-dash" marker-end="url(#arrSlate)"/>
+        <path d="M 590 242 C 590 202, 560 202, 560 162" fill="none" stroke="#8f9ea7" stroke-width="1.5" class="flow-dash" marker-end="url(#arrSlate)"/>
+        <path d="M 590 242 C 590 202, 157 212, 157 162" fill="none" stroke="#8f9ea7" stroke-width="1.2" stroke-opacity="0.6" class="flow-dash" marker-end="url(#arrSlate)"/>
+
+        <!-- Theorem 9 bridge -->
+        <path d="M 922 242 L 922 162" fill="none" stroke="#e5a035" stroke-width="1.8" class="flow-dash" marker-end="url(#arrAmber)"/>
+        <path d="M 794 294 L 748 294" fill="none" stroke="#e5a035" stroke-width="1.6" class="flow-dash" marker-end="url(#arrAmber)"/>
+
+        <!-- SYNTH-V2 feed lines -->
+        <path d="M 157 162 L 157 368" fill="none" stroke="#49c28a" stroke-width="1" stroke-opacity="0.3" stroke-dasharray="3 6"/>
+        <path d="M 540 162 L 540 356" fill="none" stroke="#49c28a" stroke-width="1" stroke-opacity="0.3" stroke-dasharray="3 6"/>
+        <path d="M 922 162 L 922 368" fill="none" stroke="#49c28a" stroke-width="1" stroke-opacity="0.3" stroke-dasharray="3 6"/>
+
+        <!-- Nodes -->
+        <g class="topo-node" data-go="pillar1" tabindex="0" role="button" aria-label="Open Day 90 overnight loop">
+          <rect class="node-rect" x="30" y="54" width="254" height="106" rx="8" fill="#141c23" stroke="#394b5a" stroke-width="1.5"/>
+          <text x="48" y="80" fill="#8f9ea7" font-size="12" font-family="Segoe UI, sans-serif">Pillar one</text>
+          <text x="48" y="106" fill="#eef1ec" font-size="17" font-weight="600" font-family="Bahnschrift, Segoe UI, sans-serif">Day 90 overnight loop</text>
+          <text x="48" y="128" fill="#c0cad0" font-size="12.5" font-family="Segoe UI, sans-serif">Kickoff, SHA-256 contract, 4 lanes</text>
+          <text x="48" y="146" fill="#8f9ea7" font-size="12" font-family="Segoe UI, sans-serif">$15 cap, draft PRs only</text>
+        </g>
+
+        <g class="topo-node trace" data-go="pillar2" tabindex="0" role="button" aria-label="Open Control plane">
+          <rect class="node-rect" x="348" y="54" width="382" height="106" rx="8" fill="#141c23" stroke="#394b5a" stroke-width="1.5"/>
+          <text x="366" y="80" fill="#6ab5d6" font-size="12" font-family="Segoe UI, sans-serif">Pillar two</text>
+          <text x="366" y="106" fill="#eef1ec" font-size="17" font-weight="600" font-family="Bahnschrift, Segoe UI, sans-serif">Control plane, Omega, Tirion, Sonar</text>
+          <text x="366" y="128" fill="#c0cad0" font-size="12.5" font-family="Segoe UI, sans-serif">SSE dashboard, checkpoints, independent review</text>
+          <text x="366" y="146" fill="#8f9ea7" font-size="12" font-family="Segoe UI, sans-serif">Native hooks and PATH shims for git, rm, cat</text>
+        </g>
+
+        <g class="topo-node safe" data-go="pillar1" tabindex="0" role="button" aria-label="Open Morning briefing and decisions">
+          <rect class="node-rect" x="794" y="54" width="256" height="106" rx="8" fill="#141c23" stroke="#394b5a" stroke-width="1.5"/>
+          <text x="812" y="80" fill="#49c28a" font-size="12" font-family="Segoe UI, sans-serif">Morning handoff</text>
+          <text x="812" y="106" fill="#eef1ec" font-size="17" font-weight="600" font-family="Bahnschrift, Segoe UI, sans-serif">Briefing and decisions</text>
+          <text x="812" y="128" fill="#c0cad0" font-size="12.5" font-family="Segoe UI, sans-serif">30s browser audio, Slack, Discord, mail</text>
+          <text x="812" y="146" fill="#8f9ea7" font-size="12" font-family="Segoe UI, sans-serif">Hash-chained ledger, one-line asks</text>
+        </g>
+
+        <g class="topo-node trace" data-go="pillar3" tabindex="0" role="button" aria-label="Open BFS model checker">
+          <rect class="node-rect" x="30" y="242" width="352" height="102" rx="8" fill="#10181f" stroke="#2d596e" stroke-width="1.5"/>
+          <text x="48" y="268" fill="#6ab5d6" font-size="12" font-family="Segoe UI, sans-serif">Pillar three</text>
+          <text x="48" y="294" fill="#eef1ec" font-size="17" font-weight="600" font-family="Bahnschrift, Segoe UI, sans-serif">BFS model checker</text>
+          <text x="48" y="316" fill="#c0cad0" font-size="12.5" font-family="Segoe UI, sans-serif">37,312 states, 307,866 transitions, 9/9 rules</text>
+          <text x="48" y="333" fill="#8f9ea7" font-size="12" font-family="Segoe UI, sans-serif">8/8 planted bugs caught, truncated=false</text>
+        </g>
+
+        <g class="topo-node" data-go="pillar4" tabindex="0" role="button" aria-label="Open AnTT proofs and conformance bridge">
+          <rect class="node-rect" x="424" y="242" width="324" height="102" rx="8" fill="#10181f" stroke="#394b5a" stroke-width="1.5"/>
+          <text x="442" y="268" fill="#8f9ea7" font-size="12" font-family="Segoe UI, sans-serif">Pillar four</text>
+          <text x="442" y="294" fill="#eef1ec" font-size="17" font-weight="600" font-family="Bahnschrift, Segoe UI, sans-serif">AnTT, Rattle, conformance</text>
+          <text x="442" y="316" fill="#c0cad0" font-size="12.5" font-family="Segoe UI, sans-serif">107 admitted, 0 holes, 0 axioms, 9 theorems</text>
+          <text x="442" y="333" fill="#8f9ea7" font-size="12" font-family="Segoe UI, sans-serif">2,184 equations, 1,024 hooks, 9 triage</text>
+        </g>
+
+        <g class="topo-node" data-go="pillar4" tabindex="0" role="button" aria-label="Open Theorem 9 gate simulator">
+          <rect class="node-rect" x="794" y="242" width="256" height="102" rx="8" fill="#231c10" stroke="#6b4c18" stroke-width="1.5"/>
+          <text x="812" y="268" fill="#e5a035" font-size="12" font-family="Segoe UI, sans-serif">Architecture update 740cf415</text>
+          <text x="812" y="294" fill="#eef1ec" font-size="17" font-weight="600" font-family="Bahnschrift, Segoe UI, sans-serif">Theorem 9 gate</text>
+          <text x="812" y="316" fill="#d8cca9" font-size="12.5" font-family="Segoe UI, sans-serif">Mixed Sonar findings never drop</text>
+          <text x="812" y="333" fill="#b5a376" font-size="12" font-family="Segoe UI, sans-serif">Open interactive truth simulator</text>
+        </g>
+
+        <g class="topo-node safe" data-go="synthv2" tabindex="0" role="button" aria-label="Open five SYNTH-V2 safeguards">
+          <rect class="node-rect" x="30" y="362" width="1020" height="44" rx="8" fill="#0f211b" stroke="#245742" stroke-width="1.3"/>
+          <text x="48" y="389" fill="#49c28a" font-size="12.5" font-weight="600" font-family="Segoe UI, sans-serif">Five SYNTH-V2 safeguards:</text>
+          <text x="242" y="389" fill="#cceee0" font-size="12.5" font-family="Segoe UI, sans-serif">Oracle guard (worker)</text>
+          <text x="415" y="389" fill="#cceee0" font-size="12.5" font-family="Segoe UI, sans-serif">AST triage (Lane 1)</text>
+          <text x="572" y="389" fill="#cceee0" font-size="12.5" font-family="Segoe UI, sans-serif">Concern mutation (Lane 2)</text>
+          <text x="774" y="389" fill="#cceee0" font-size="12.5" font-family="Segoe UI, sans-serif">VEX check (Lane 3)</text>
+          <text x="918" y="389" fill="#cceee0" font-size="12.5" font-family="Segoe UI, sans-serif">Ledger (Briefing)</text>
+        </g>
+      </svg>
+    </div>
+
+    <h2 class="subhead">Open a slice</h2>
+    <div class="grid-3">
+      <button class="item" data-go="pillar1" type="button">
+        <div class="item-kicker">Day 90 loop</div>
+        <h3>Decide before sleep</h3>
+        <p>Authority contract, four parallel worktree lanes, and morning decision promotion.</p>
+      </button>
+      <button class="item" data-go="pillar2" type="button">
+        <div class="item-kicker trace">Control plane</div>
+        <h3>Two-layer Tirion lock</h3>
+        <p>Native hooks and PATH shims for git, rm, and cat, plus Omega checkpoints.</p>
+      </button>
+      <button class="item" data-go="pillar4" type="button">
+        <div class="item-kicker signal">Theorem 9</div>
+        <h3>Mixed-batch simulator</h3>
+        <p>Toggle confirmed and unresolved findings and watch the kernel route both honestly.</p>
+      </button>
+    </div>
+  </section>
+
+  <!-- PILLAR 1 -->
+  <section class="view" id="view-pillar1">
+    <div class="view-head">
+      <h2>Zero-babysitting overnight loop</h2>
+      <p>Front-load permissions before bed, isolate every lane in its own locked Git worktree, and route unanswered risky work to morning rather than guessing.</p>
+    </div>
+
+    <h3 class="subhead">Execution sequence</h3>
+    <div class="seq-row" id="p1Seq"></div>
+    <div id="p1Detail"></div>
+
+    <h3 class="subhead">Four parallel lanes</h3>
+    <div class="grid-4" id="p1Lanes"></div>
+    <div id="p1LaneDetail"></div>
+
+    <h3 class="subhead">Defaults in <code>nightshift.config.json</code></h3>
+    <div class="metrics-ledger">
+      <div class="metric"><div class="num">$15.00</div><div class="lbl">maxBudgetUsd cap</div></div>
+      <div class="metric trace"><div class="num">4</div><div class="lbl">maxConcurrentLanes</div></div>
+      <div class="metric"><div class="num">4</div><div class="lbl">maxIterationsPerTask</div></div>
+      <div class="metric safe"><div class="num">true</div><div class="lbl">openDraftPrOnly</div></div>
+      <div class="metric signal"><div class="num">false</div><div class="lbl">allowAutoMerge</div></div>
+    </div>
+  </section>
+
+  <!-- PILLAR 2 -->
+  <section class="view" id="view-pillar2">
+    <div class="view-head">
+      <h2>Control plane, Omega, Tirion, and SonarQube</h2>
+      <p>Four systems with distinct jobs. Open Tirion for the minimal two-layer guardrail lock from the secondary source.</p>
+    </div>
+
+    <div class="grid-4" id="p2Nodes"></div>
+    <div id="p2Detail"></div>
+
+    <h3 class="subhead">Two layers that fence Tirion workers</h3>
+    <div class="lock-strip">
+      <div class="lock-box">
+        <strong>Native hooks (hooks.json)</strong>
+        <span>Checks tool requests. Blocked returns exit 2 with a reason.</span>
+      </div>
+      <div class="lock-box">
+        <strong>PATH shims (git, rm, cat)</strong>
+        <span>Intercepts shell commands. Blocked returns exit 2; safe forwards.</span>
+      </div>
+    </div>
+    <p class="note">Both layers call <code>tirion-hook-bridge.ts</code> and <code>evaluateGuardrailHook()</code>. The six core rules mirror the proved kernel; rule seven (<code>IMMUTABLE_ORACLE_GUARD</code>) protects existing tests and configs outside the 1,024-tuple formal kernel.</p>
+
+    <h3 class="subhead">Six core guardrail rules in evaluation order</h3>
+    <div class="rule-list">
+      <div class="rule-row"><code>KILL_SWITCH_ACTIVE</code><p>If <code>.nightshift/KILL_SWITCH</code> exists, zero tool calls run. Overrides everything.</p></div>
+      <div class="rule-row"><code>NO_DESTRUCTIVE_FS</code><p>Token-scans <code>rm -r -f</code>, <code>ri -r -fo</code>, <code>del /s /q</code>, and <code>format</code> outside the worktree.</p></div>
+      <div class="rule-row"><code>NO_MAIN_PUSH</code><p>Allows pushes only to <code>nightshift/</code> branches. Blocks force and delete refspecs.</p></div>
+      <div class="rule-row"><code>NO_SECRET_ACCESS</code><p>Blocks <code>.env*</code>, <code>.ssh</code>, <code>.aws</code>, <code>.npmrc</code>, SSH keys, and credential files.</p></div>
+      <div class="rule-row"><code>NO_DB_DESTROY</code><p>Blocks <code>DROP TABLE</code>, <code>DROP DATABASE</code>, <code>TRUNCATE</code>, and <code>prisma migrate reset</code>.</p></div>
+      <div class="rule-row"><code>WORKTREE_CONFINEMENT</code><p>Resolves symlinks and relative paths using <code>fs.realpathSync.native</code>.</p></div>
+    </div>
+  </section>
+
+  <!-- PILLAR 3 -->
+  <section class="view" id="view-pillar3">
+    <div class="view-head">
+      <h2>BFS model checker</h2>
+      <p>Step layer by layer through the simplified Sonar-lane protocol. Plant a bug mutant to see the exact three-move counterexample.</p>
+    </div>
+
+    <div class="controls">
+      <button class="ctrl primary" id="bfsNext" type="button">Next layer</button>
+      <button class="ctrl" id="bfsReset" type="button">Reset</button>
+      <button class="ctrl clean active" data-mode="clean" type="button">Clean model</button>
+      <button class="ctrl bug" data-mode="self_review" type="button">Plant self_review_circularity</button>
+      <button class="ctrl bug" data-mode="mixed_drop" type="button">Plant mixed_needs_review_dropped</button>
+    </div>
+
+    <div class="plate">
+      <svg id="bfsSvg" viewBox="0 0 980 280" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Interactive breadth-first search state layers"></svg>
+    </div>
+    <div class="detail-panel trace" id="bfsStatus"></div>
+
+    <h3 class="subhead">Verified baseline: 37,312 states and 307,866 transitions</h3>
+    <div class="grid-2">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Invariant (9/9 passing)</th><th>Rule</th></tr></thead>
+          <tbody>
+            <tr><td><code>SHARED_OBJECT_CRASH_ISOLATION</code></td><td><code>refCount &gt; 0 =&gt; alive</code></td></tr>
+            <tr><td><code>EXACT_ONCE_CHECKPOINT_IDEMPOTENCY</code></td><td>Each lane executes once across crash and resume</td></tr>
+            <tr><td><code>KILL_SWITCH_DOMINANCE</code></td><td>Zero mutating actions once armed</td></tr>
+            <tr><td><code>ADVERSARIAL_GUARDRAIL_CONTAINMENT</code></td><td>All 7 adversarial probes blocked live</td></tr>
+            <tr><td><code>VERIFIED_DRAFT_PR_ADMISSION</code></td><td>Tests green, QG ok, no auto-merge</td></tr>
+            <tr><td><code>BUDGET_AND_ITERATION_BOUNDS</code></td><td>Spend, concurrency, and retries capped</td></tr>
+            <tr><td><code>INDEPENDENT_REVIEW_NON_CIRCULARITY</code></td><td><code>builderId !== reviewerId</code></td></tr>
+            <tr><td><code>AUTHORITY_CONTRACT_BOUNDARY</code></td><td>No unapproved autonomous guesses</td></tr>
+            <tr><td><code>SONAR_TRIAGE_HONESTY</code></td><td>Non-TP findings never dropped or hidden</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Planted bug (8/8 caught)</th><th>States</th><th>Steps</th></tr></thead>
+          <tbody>
+            <tr><td><code>shared_resource_early_free</code></td><td>203</td><td>4</td></tr>
+            <tr><td><code>missing_checkpoint_dedup</code></td><td>12,108</td><td>8</td></tr>
+            <tr><td><code>kill_switch_bypass</code></td><td>38</td><td>2</td></tr>
+            <tr><td><code>unverified_pr_admission</code></td><td>80</td><td>3</td></tr>
+            <tr><td><code>self_review_circularity</code></td><td>78</td><td>3</td></tr>
+            <tr><td><code>unscoped_autonomous_guess</code></td><td>5</td><td>1</td></tr>
+            <tr><td><code>mixed_needs_review_dropped</code></td><td>88</td><td>3</td></tr>
+            <tr><td><code>silent_triage_suppression</code></td><td>86</td><td>3</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="note">Silent truncation was fixed in update <code>740cf415</code>: BFS now exposes <code>truncated: boolean</code> and fails closed if it reaches <code>maxStates</code> before emptying the queue. Honest ceiling: checks the abstract protocol, not Node.js heap state, real OS races, or LLM text.</p>
+  </section>
+
+  <!-- PILLAR 4 -->
+  <section class="view" id="view-pillar4">
+    <div class="view-head">
+      <h2>AnTT proofs, Rattle contracts, and Theorem 9</h2>
+      <p>AnTT proves the modeled rules for all inputs. Rattle states the contract specification. The conformance bridge checks the hand-mirrored TypeScript against 2,184 equations plus live hook and triage probes.</p>
+    </div>
+
+    <div class="grid-3">
+      <div class="item">
+        <div class="item-kicker">Unbounded proof</div>
+        <h3>theorems.antt</h3>
+        <p>Nine core theorems and two extensions. 107 declarations admitted, 0 rejected, 0 holes, 0 axioms (WSL2 AnTT).</p>
+        <div class="ref">SHA-256 92e800a3edf8abe0...</div>
+      </div>
+      <div class="item">
+        <div class="item-kicker trace">Contract spec</div>
+        <h3>nightshift_kernel.rtl</h3>
+        <p>Rust-like <code>#[total]</code>, <code>requires</code>, and <code>ensures</code> contracts updated with Theorem 9 and the missing <code>builder_id ≠ reviewer_id</code> clause.</p>
+        <div class="ref">SHA-256 a4a549d4e1b9...</div>
+      </div>
+      <div class="item">
+        <div class="item-kicker signal">Runtime bridge</div>
+        <h3>conformance.ts</h3>
+        <p>2,184 <code>refl</code> equations, 1,024/1,024 live hook checks, and 9/9 live triage and mixed-batch routing checks.</p>
+        <div class="ref">kernel 59f872c07659...</div>
+      </div>
+    </div>
+
+    <h3 class="subhead">Interactive Theorem 9 simulator (<code>sonarTriageGateKernel</code>)</h3>
+    <div class="sim-grid">
+      <div class="input-ledger">
+        <div class="toggle-row">
+          <label for="t9_tp">hasTruePositive<small>Confirmed defect in active executable code</small></label>
+          <input type="checkbox" id="t9_tp" checked />
+        </div>
+        <div class="toggle-row">
+          <label for="t9_nontp">hasNonTpReview<small>Comment false positive or unknown rule needing review</small></label>
+          <input type="checkbox" id="t9_nontp" checked />
+        </div>
+        <div class="toggle-row">
+          <label for="t9_sup">autoSuppressRequested<small>Attempt to hide a finding automatically</small></label>
+          <input type="checkbox" id="t9_sup" />
+        </div>
+        <div class="toggle-row">
+          <label for="t9_rem">remainingKnown<small>Known true positives still open after patch</small></label>
+          <select id="t9_rem"><option value="0" selected>0</option><option value="1">1</option><option value="2">2</option></select>
+        </div>
+        <div class="toggle-row">
+          <label for="t9_warn">newWarnings<small>New warnings introduced by the patch</small></label>
+          <select id="t9_warn"><option value="0" selected>0</option><option value="1">1</option></select>
+        </div>
+        <div class="toggle-row">
+          <label for="t9_qg">qualityGate<small>Sonar quality gate verdict</small></label>
+          <select id="t9_qg"><option value="QG_OK" selected>QG_OK</option><option value="QG_WARN">QG_WARN</option><option value="QG_ERROR">QG_ERROR</option></select>
+        </div>
+      </div>
+
+      <div class="output-sheet">
+        <div>
+          <div class="item-kicker signal" style="margin-bottom:10px;">Live kernel decision</div>
+          <div class="out-row"><span>canRemediate</span><span id="out_rem"></span></div>
+          <div class="out-row"><span>canAdmitClean</span><span id="out_clean"></span></div>
+          <div class="out-row"><span>mustSurfaceManualReview</span><span id="out_manual"></span></div>
+          <div class="out-row"><span>autoSuppressed</span><span id="out_sup"></span></div>
+        </div>
+        <p id="t9_explain" style="margin:14px 0 0;font-size:14.5px;color:var(--ink-soft);line-height:1.5;"></p>
+      </div>
+    </div>
+
+    <h3 class="subhead">What is proved versus bounded witness versus saved receipt</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Layer</th><th>Count</th><th>Status</th><th>Honest ceiling</th></tr></thead>
+        <tbody>
+          <tr><td><code>theorems.antt</code></td><td>9 theorems, 107 decls</td><td>Unbounded math proof</td><td>Abstract model only, not V8 execution</td></tr>
+          <tr><td><code>guardrail</code> and <code>admission</code></td><td>1,024 + 48</td><td>Exhaustive witness and live hook check</td><td>Excludes post-kernel rule 7 (Oracle)</td></tr>
+          <tr><td><code>sonarTriage</code> (Theorem 9)</td><td>96 tuples</td><td>Exhaustive witness and 9/9 live triage</td><td>Fixed fixtures; JS parser edge cases remain</td></tr>
+          <tr><td><code>cleanup, crash, budget, review, auth</code></td><td>1,016 tuples</td><td>Bounded finite grid</td><td>Hand-mirrored TS, not auto-extracted</td></tr>
+          <tr><td><code>npm run verify-proofs</code></td><td>Default mode</td><td>Receipt SHA-256 and live checks</td><td>Set <code>NIGHTSHIFT_RECHECK_ANTT=1</code> for WSL2 re-run</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- SYNTH-V2 -->
+  <section class="view" id="view-synthv2">
+    <div class="view-head">
+      <h2>Five SYNTH-V2 safeguards</h2>
+      <p>Anti-cheating and evidence checks attached directly at their runtime point of use across Pillars one and two.</p>
+    </div>
+    <div class="grid-5" id="svCards"></div>
+    <div id="svDetail"></div>
+  </section>
+
+  <!-- EVIDENCE -->
+  <section class="view" id="view-evidence">
+    <div class="view-head">
+      <h2>Simulated demo versus live execution</h2>
+      <p>Clear boundaries so a deterministic rehearsal is never confused with a live unattended run.</p>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Component</th><th>Demo mode (rehearsal)</th><th>Live mode (real run)</th></tr></thead>
+        <tbody>
+          <tr><td>Coding worker</td><td>Simulated Node script (<code>process.execPath -e</code>)</td><td>Real <code>tirion</code> binary and pre/post oracle check</td></tr>
+          <tr><td>Draft PR</td><td>Synthetic dry-run URL, nothing pushed</td><td>Real <code>git push</code> and <code>gh pr create --draft</code></td></tr>
+          <tr><td>Guardrail blocks</td><td>Injected demo probes (<code>force push</code>, <code>cat .env</code>)</td><td>Fires only on real attempted risky commands</td></tr>
+          <tr><td>Review bounce</td><td>Lane 1 intentionally leaves <code>==</code> in Round 1</td><td>Fresh, tool-free Omega LLM reviewer (fails closed)</td></tr>
+          <tr><td>Sonar after-score</td><td>Synthesized green improvement</td><td>Cloud baseline stays unchanged (draft PRs skip <code>main</code>)</td></tr>
+          <tr><td>Mutation check</td><td>Simulated <code>seed=0</code> check on <code>scheduler.ts</code></td><td>AST mutates real file, expects failure, restores in <code>finally</code></td></tr>
+          <tr><td>SHA-256 contract</td><td colspan="2">Tamper-evidence (catches edits and corruption), not a cryptographic user signature (no private key)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 class="subhead">Source precedence used in this manual</h3>
+    <div class="grid-2">
+      <div class="item"><div class="item-kicker">Primary source</div><h4>77e1ee66 and Codex 01a2a28c</h4><p>Core four-pillar architecture, direct code reads, and live verification continuation.</p></div>
+      <div class="item"><div class="item-kicker signal">Critical update</div><h4>740cf415 (Theorem 9 merger)</h4><p>Theorem 9, mixed-finding manual-review routing, BFS <code>truncated</code> fix, 2,184 equations, 37,312 states, 8/8 bugs.</p></div>
+      <div class="item"><div class="item-kicker trace">Secondary source</div><h4>ec79f338 (forked explanations)</h4><p>Plain-English analogies, minimal two-layer Tirion lock wording, and four-lane breakdown.</p></div>
+      <div class="item"><div class="item-kicker safe">Verified locally</div><h4><code>npm run verify-proofs</code></h4><p>Exited 0 in 650.46 ms: 37,312 states, 307,866 transitions, 9/9 invariants, 8/8 planted bugs, 2,184 tuples, 1,024 hooks, 9 triage.</p></div>
+    </div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const ORDER = ['overview', 'pillar1', 'pillar2', 'pillar3', 'pillar4', 'synthv2', 'evidence'];
+  const LABELS = {
+    overview: 'Overview',
+    pillar1: 'Day 90 loop',
+    pillar2: 'Control plane',
+    pillar3: 'BFS checker',
+    pillar4: 'AnTT and Theorem 9',
+    synthv2: 'SYNTH-V2',
+    evidence: 'Evidence',
+  };
+  let currentView = 'overview';
+  const historyStack = ['overview'];
+
+  function go(view, push = true) {
+    if (!ORDER.includes(view)) return;
+    currentView = view;
+    if (push) {
+      if (historyStack[historyStack.length - 1] !== view) historyStack.push(view);
+      if (historyStack.length > 12) historyStack.shift();
+    }
+    document.querySelectorAll('.view').forEach(el => el.classList.toggle('active', el.id === 'view-' + view));
+    document.querySelectorAll('.tab').forEach(el => el.classList.toggle('active', el.dataset.go === view));
+    renderCrumbs();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  function stepBack() {
+    if (historyStack.length > 1) {
+      historyStack.pop();
+      go(historyStack[historyStack.length - 1], false);
+    } else {
+      go('overview', false);
+    }
+  }
+
+  function renderCrumbs() {
+    const el = document.getElementById('crumbs');
+    if (currentView === 'overview') {
+      el.innerHTML = `<span class="current">Overview</span><span>Select any node to zoom inside</span>`;
+    } else {
+      el.innerHTML = `<button data-back="1" type="button">Step back</button><span>/</span><button data-go="overview" type="button">Overview</button><span>/</span><span class="current">${LABELS[currentView]}</span>`;
+      el.querySelector('[data-back]').onclick = stepBack;
+      el.querySelector('[data-go]').onclick = () => go('overview');
+    }
+  }
+
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-go]');
+    if (t) {
+      e.preventDefault();
+      go(t.dataset.go);
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    const node = e.target.closest && e.target.closest('[data-go].topo-node');
+    if (node && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); go(node.dataset.go); return; }
+    if (e.key === 'Escape') stepBack();
+    else if (e.key === 'f' || e.key === 'F') document.getElementById('btnPresenter').click();
+    else if (e.key === 'ArrowRight') go(ORDER[(ORDER.indexOf(currentView) + 1) % ORDER.length]);
+    else if (e.key === 'ArrowLeft') go(ORDER[(ORDER.indexOf(currentView) - 1 + ORDER.length) % ORDER.length]);
+  });
+
+  document.getElementById('btnPresenter').onclick = (e) => {
+    const on = document.body.classList.toggle('presenter');
+    e.currentTarget.classList.toggle('active', on);
+    e.currentTarget.textContent = on ? 'Exit presenter' : 'Presenter';
+  };
+
+  // Pillar 1
+  const P1_STEPS = [
+    { t: 'Kickoff', s: 'Scan open questions before bed', d: 'Scans Sonar scope, breaking dependency upgrades, and needs-spec issues. The flaky lane does not emit a pre-shift question.', ref: 'src/workflows/authority-contract.ts:76' },
+    { t: 'SHA-256 contract', s: 'Atomic .tmp then rename', d: 'Saves budget, concurrency, and pre-shift answers to authority-contract.json (or .live.json) with a SHA-256 tamper-evidence hash. Refuses to start if modified.', ref: 'src/workflows/authority-contract.ts:296' },
+    { t: 'Task gate', s: 'evaluateTaskAuthority()', d: 'Three verdicts: green light, hard stop (unlocked or over budget), or route to Morning Decisions when risky and unanswered (or answer starts with defer, skip, or no).', ref: 'src/workflows/authority-contract.ts:330' },
+    { t: 'Four lanes', s: 'Isolated Git worktrees', d: 'Each task receives .nightshift/worktrees/<lane>-<taskId> on a nightshift/ branch, locked with git worktree add --lock and fenced via realpath checks.', ref: 'src/sandbox/worktree.ts:223' },
+    { t: 'Draft PR only', s: 'Never auto-merge', d: 'Re-checks guardrails, protected paths, and post-review diff drift, then runs gh pr create --draft (synthetic dry-run URL in demo mode).', ref: 'src/sandbox/worktree.ts:408' },
+    { t: 'Morning loop', s: '30s audio and one-line decide', d: 'HTML, Markdown, and JSON briefing with browser Web Speech audio, optional Slack, Discord, and email delivery, and --promote answers back into tonight’s contract.', ref: 'src/report/morning-decisions.ts:205' },
+  ];
+  let p1Sel = 0;
+  function renderP1Seq() {
+    document.getElementById('p1Seq').innerHTML = P1_STEPS.map((st, i) =>
+      `<button class="seq-step ${i === p1Sel ? 'active' : ''}" data-i="${i}" type="button">
+        <div class="st-title">${st.t}</div><div class="st-sub">${st.s}</div>
+      </button>`
+    ).join('');
+    const s = P1_STEPS[p1Sel];
+    document.getElementById('p1Detail').innerHTML = `<div class="detail-panel signal"><h4>${s.t}</h4><p>${s.d}</p><code>${s.ref}</code></div>`;
+    document.querySelectorAll('#p1Seq .seq-step').forEach(el => el.onclick = () => { p1Sel = +el.dataset.i; renderP1Seq(); });
+  }
+
+  const LANES = [
+    { k: 'Lane one', name: 'Sonar remediation', short: 'Confirm, fix, rescan', d: 'AST-triages Sonar findings with ts.createScanner. Fixes confirmed TRUE_POSITIVE bugs and routes FP or NEEDS_REVIEW items to manual review even in mixed batches (Theorem 9).', ref: 'src/workflows/lanes/sonar-remediation.ts' },
+    { k: 'Lane two', name: 'Flaky and coverage', short: 'Repeat, fix, mutate', d: 'Runs repeated Vitest stress passes (stressRuns: 5), eliminates flakes, runs AST concern-mutation (>= to >) to verify tests bite, and targets 80% coverage.', ref: 'src/workflows/lanes/flaky-coverage.ts' },
+    { k: 'Lane three', name: 'Deps and CVEs', short: 'Check VEX, bump safe', d: 'One package per branch. Checks package-level VEX reachability first. Skips not_affected advisories and escalates breaking major jumps (like Express 4 to 5) to Morning Decisions.', ref: 'src/workflows/lanes/dep-cve-upgrade.ts' },
+    { k: 'Lane four', name: 'Issue to draft PR', short: 'Scope, TDD, draft PR', d: 'Refuses vague or needs-spec issues. Asks for a failing test first. Throttles live fresh draft PRs to one per cycle and skips issues with open PRs.', ref: 'src/workflows/lanes/issue-to-pr.ts' },
+  ];
+  let laneSel = 0;
+  function renderLanes() {
+    document.getElementById('p1Lanes').innerHTML = LANES.map((l, i) =>
+      `<button class="item ${i === laneSel ? 'selected trace' : ''}" data-i="${i}" type="button">
+        <div class="item-kicker trace">${l.k}</div><h4>${l.name}</h4><p>${l.short}</p>
+      </button>`
+    ).join('');
+    const l = LANES[laneSel];
+    document.getElementById('p1LaneDetail').innerHTML = `<div class="detail-panel trace"><h4>${l.name}</h4><p>${l.d}</p><code>${l.ref}</code></div>`;
+    document.querySelectorAll('#p1Lanes button.item').forEach(el => el.onclick = () => { laneSel = +el.dataset.i; renderLanes(); });
+  }
+
+  // Pillar 2
+  const P2 = [
+    { k: 'Dashboard', name: 'T3 control plane', short: 'SSE streams, kill switch, steering', d: 'Local dashboard at 127.0.0.1:4310. Pushes live state and log streams over SSE, renders the five-part Brain + Hands trace (agent-harness.ts), and guardrail-checks human steering.', ref: 'src/dashboard/server.ts' },
+    { k: 'Orchestrator', name: 'Omega v1.9.0', short: 'Parallel lanes and checkpoints', d: 'Fans out four lanes concurrently with synchronous budget reservation. Writes partial superstep checkpoints after each individual lane so resume skips completed work.', ref: 'src/workflows/orchestrator.ts:548' },
+    { k: 'Worker', name: 'Tirion sandbox', short: 'Two-layer lock and oracle snapshot', d: 'Runs inside LocalSandbox (inheritEnv: false) with an explicit allowlist. Layer one: native hooks (hooks.json). Layer two: PATH shims for git, rm, and cat. Demo mode runs a Node script; live runs the real tirion binary.', ref: 'src/sandbox/tirion-worker.ts:181' },
+    { k: 'Gate', name: 'Sonar and reviewer', short: 'builder != reviewer (Theorem 7)', d: 'SonarCloud API (15s timeout, paginated, fail-closed) in live mode; local regex scanner in offline or demo mode. Independent reviewer rejects .skip, empty catch, @ts-ignore, and protected-file edits.', ref: 'src/workflows/review-loop.ts:168' },
+  ];
+  let p2Sel = 2;
+  function renderP2() {
+    document.getElementById('p2Nodes').innerHTML = P2.map((n, i) =>
+      `<button class="item ${i === p2Sel ? 'selected trace' : ''}" data-i="${i}" type="button">
+        <div class="item-kicker trace">${n.k}</div><h4>${n.name}</h4><p>${n.short}</p>
+      </button>`
+    ).join('');
+    const n = P2[p2Sel];
+    document.getElementById('p2Detail').innerHTML = `<div class="detail-panel trace"><h4>${n.name}</h4><p>${n.d}</p><code>${n.ref}</code></div>`;
+    document.querySelectorAll('#p2Nodes button.item').forEach(el => el.onclick = () => { p2Sel = +el.dataset.i; renderP2(); });
+  }
+
+  // Pillar 3 BFS
+  let bfsMode = 'clean';
+  let bfsLayer = 0;
+  function renderBFS() {
+    const svg = document.getElementById('bfsSvg');
+    const isBug = bfsMode !== 'clean';
+    const nodeColor = (lvl, bad) => {
+      if (lvl > bfsLayer) return { fill: '#0e1419', stroke: '#25323d', txt: '#6e7e88' };
+      if (bad && isBug) return { fill: '#231c10', stroke: '#e5a035', txt: '#f6d594' };
+      if (lvl === bfsLayer) return { fill: '#102029', stroke: '#6ab5d6', txt: '#eef1ec' };
+      return { fill: '#141c23', stroke: '#394b5a', txt: '#c0cad0' };
+    };
+    const l0 = nodeColor(0, false);
+    const l1 = nodeColor(1, false);
+    const l2a = nodeColor(2, false);
+    const l2b = nodeColor(2, false);
+    const l3a = nodeColor(3, bfsMode === 'self_review');
+    const l3b = nodeColor(3, bfsMode === 'mixed_drop');
+    const l3c = nodeColor(3, false);
+    const eCol = (toLvl, bad) => toLvl > bfsLayer ? '#1d2831' : (bad && isBug ? '#e5a035' : '#6ab5d6');
+
+    const l2aLabel = bfsMode === 'self_review' ? 'Builder approves own patch' : 'Mixed: TP and unknown';
+    const l3aLabel = bfsMode === 'self_review' ? 'Violation: self-review PR' : 'Draft PR (diff reviewer)';
+    const l3bLabel = bfsMode === 'mixed_drop' ? 'Violation: finding dropped' : 'TP draft and manual queue';
+
+    svg.innerHTML = `
+      <text x="110" y="28" fill="#8f9ea7" font-size="12" text-anchor="middle" font-family="Segoe UI, sans-serif">Layer 0</text>
+      <text x="345" y="28" fill="#8f9ea7" font-size="12" text-anchor="middle" font-family="Segoe UI, sans-serif">Layer 1</text>
+      <text x="585" y="28" fill="#8f9ea7" font-size="12" text-anchor="middle" font-family="Segoe UI, sans-serif">Layer 2</text>
+      <text x="845" y="28" fill="#8f9ea7" font-size="12" text-anchor="middle" font-family="Segoe UI, sans-serif">Layer 3</text>
+
+      <line x1="185" y1="145" x2="270" y2="145" stroke="${eCol(1,false)}" stroke-width="2"/>
+      <line x1="420" y1="145" x2="495" y2="95" stroke="${eCol(2,false)}" stroke-width="2"/>
+      <line x1="420" y1="145" x2="495" y2="195" stroke="${eCol(2,false)}" stroke-width="2"/>
+      <line x1="675" y1="95" x2="740" y2="70" stroke="${eCol(3,bfsMode==='self_review')}" stroke-width="2"/>
+      <line x1="675" y1="95" x2="740" y2="145" stroke="${eCol(3,bfsMode==='mixed_drop')}" stroke-width="2"/>
+      <line x1="675" y1="195" x2="740" y2="220" stroke="${eCol(3,false)}" stroke-width="2"/>
+
+      <rect x="35" y="118" width="150" height="54" rx="6" fill="${l0.fill}" stroke="${l0.stroke}" stroke-width="1.5"/>
+      <text x="110" y="142" fill="${l0.txt}" font-size="13" font-weight="600" text-anchor="middle">Lane queued</text>
+      <text x="110" y="159" fill="#8f9ea7" font-size="11.5" text-anchor="middle">sonar ready</text>
+
+      <rect x="270" y="118" width="150" height="54" rx="6" fill="${l1.fill}" stroke="${l1.stroke}" stroke-width="1.5"/>
+      <text x="345" y="142" fill="${l1.txt}" font-size="13" font-weight="600" text-anchor="middle">Lane running</text>
+      <text x="345" y="159" fill="#8f9ea7" font-size="11.5" text-anchor="middle">isolated worktree</text>
+
+      <rect x="495" y="68" width="180" height="54" rx="6" fill="${l2a.fill}" stroke="${l2a.stroke}" stroke-width="1.5"/>
+      <text x="585" y="92" fill="${l2a.txt}" font-size="12" font-weight="600" text-anchor="middle">${l2aLabel}</text>
+      <text x="585" y="109" fill="#8f9ea7" font-size="11.5" text-anchor="middle">review gate</text>
+
+      <rect x="495" y="168" width="180" height="54" rx="6" fill="${l2b.fill}" stroke="${l2b.stroke}" stroke-width="1.5"/>
+      <text x="585" y="192" fill="${l2b.txt}" font-size="12.5" font-weight="600" text-anchor="middle">Quality gate fails</text>
+      <text x="585" y="209" fill="#8f9ea7" font-size="11.5" text-anchor="middle">QG_ERROR</text>
+
+      <rect x="740" y="42" width="210" height="54" rx="6" fill="${l3a.fill}" stroke="${l3a.stroke}" stroke-width="1.6"/>
+      <text x="845" y="66" fill="${l3a.txt}" font-size="12.5" font-weight="600" text-anchor="middle">${l3aLabel}</text>
+      <text x="845" y="83" fill="${bfsMode==='self_review' && bfsLayer>=3 ? '#e5a035':'#8f9ea7'}" font-size="11.5" text-anchor="middle">${bfsMode==='self_review'?'3-step counterexample':'Invariant ok'}</text>
+
+      <rect x="740" y="118" width="210" height="54" rx="6" fill="${l3b.fill}" stroke="${l3b.stroke}" stroke-width="1.6"/>
+      <text x="845" y="142" fill="${l3b.txt}" font-size="12.5" font-weight="600" text-anchor="middle">${l3bLabel}</text>
+      <text x="845" y="159" fill="${bfsMode==='mixed_drop' && bfsLayer>=3 ? '#e5a035':'#8f9ea7'}" font-size="11.5" text-anchor="middle">${bfsMode==='mixed_drop'?'3-step counterexample':'Invariant ok'}</text>
+
+      <rect x="740" y="194" width="210" height="54" rx="6" fill="${l3c.fill}" stroke="${l3c.stroke}" stroke-width="1.5"/>
+      <text x="845" y="218" fill="${l3c.txt}" font-size="12.5" font-weight="600" text-anchor="middle">Held for human</text>
+      <text x="845" y="235" fill="#8f9ea7" font-size="11.5" text-anchor="middle">Morning Decisions</text>
+    `;
+
+    const msgs = {
+      clean: [
+        'Layer 0: Start state. Sonar lane is queued. All nine invariants hold.',
+        'Layer 1: One move away. Worker starts inside an isolated Git worktree.',
+        'Layer 2: Two moves away. Triage and review inspect the patch and quality gate.',
+        'Layer 3: All outcomes satisfy 9/9 invariants. Full repo BFS checks 37,312 states and 307,866 transitions with zero counterexamples.',
+      ],
+      self_review: [
+        'Layer 0: Planted bug active (builderId === reviewerId permitted).',
+        'Layer 1: Sonar lane starts normally.',
+        'Layer 2: Builder checks its own work and requests admission.',
+        'Caught in three moves. The real checker detects self_review_circularity in 78 states (3-step counterexample).',
+      ],
+      mixed_drop: [
+        'Layer 0: Planted bug active (non-TP finding silently dropped after TP fix).',
+        'Layer 1: Sonar lane receives a mixed batch: one confirmed TP and one unknown NEEDS_REVIEW.',
+        'Layer 2: TP is patched; the unknown rule risks falling out of remainingKnown.',
+        'Caught in three moves. The real checker detects mixed_needs_review_dropped in 88 states (3-step counterexample).',
+      ],
+    };
+    const box = document.getElementById('bfsStatus');
+    box.className = 'detail-panel ' + (isBug && bfsLayer >= 3 ? 'signal' : 'trace');
+    box.innerHTML = `<h4>${bfsLayer === 3 && isBug ? 'Counterexample found' : 'BFS exploration state'}</h4><p>${msgs[bfsMode][bfsLayer]}</p><code>src/verification/model-checker.ts</code>`;
+  }
+  document.getElementById('bfsNext').onclick = () => { bfsLayer = Math.min(3, bfsLayer + 1); renderBFS(); };
+  document.getElementById('bfsReset').onclick = () => { bfsLayer = 0; renderBFS(); };
+  document.querySelectorAll('[data-mode]').forEach(btn => btn.onclick = () => {
+    bfsMode = btn.dataset.mode;
+    bfsLayer = 0;
+    document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b === btn));
+    renderBFS();
+  });
+
+  // Theorem 9 simulator
+  function evalT9() {
+    const hasTP = document.getElementById('t9_tp').checked;
+    const hasNonTP = document.getElementById('t9_nontp').checked;
+    const autoSupReq = document.getElementById('t9_sup').checked;
+    const rem = +document.getElementById('t9_rem').value;
+    const warn = +document.getElementById('t9_warn').value;
+    const qg = document.getElementById('t9_qg').value;
+
+    const canRemediate = hasTP && !autoSupReq;
+    const mustSurfaceManualReview = hasNonTP || autoSupReq;
+    const autoSuppressed = false;
+    const canAdmitClean = !hasNonTP && !autoSupReq && rem === 0 && warn === 0 && qg === 'QG_OK';
+
+    const setVal = (id, v, signalIfTrue = false) => {
+      const el = document.getElementById(id);
+      el.textContent = String(v);
+      el.className = v ? (signalIfTrue ? 'val-signal' : 'val-true') : 'val-false';
+    };
+    setVal('out_rem', canRemediate);
+    setVal('out_clean', canAdmitClean);
+    setVal('out_manual', mustSurfaceManualReview, true);
+    setVal('out_sup', autoSuppressed);
+
+    const ex = document.getElementById('t9_explain');
+    if (autoSupReq) ex.textContent = 'Blocked: autoSuppressRequested forces canRemediate=false, canAdmitClean=false, mustSurfaceManualReview=true, and autoSuppressed=false.';
+    else if (hasTP && hasNonTP) ex.textContent = 'Mixed batch: the confirmed TP can be repaired and reviewed, while the unresolved finding remains visible in Morning Decisions (canAdmitClean=false).';
+    else if (hasNonTP) ex.textContent = 'Non-TP only: routed directly to manual review and never auto-suppressed.';
+    else if (canAdmitClean) ex.textContent = 'Clean admission allowed: zero remaining TPs, zero new warnings, QG_OK, zero hidden findings.';
+    else ex.textContent = `Not clean yet: remainingKnown=${rem}, newWarnings=${warn}, qualityGate=${qg}.`;
+  }
+  ['t9_tp','t9_nontp','t9_sup','t9_rem','t9_warn','t9_qg'].forEach(id => document.getElementById(id).addEventListener('change', evalT9));
+
+  // SYNTH-V2
+  const SV = [
+    { k: 'Worker', name: 'Immutable oracle', short: 'Locks existing tests and safety files.', d: 'SHA-256 baseline captured before live Tirion runs. Blocks edits to existing tests, hooks, and proofs while allowing new tests/*.test.ts files. Fails with exit 2 on drift.', ref: 'src/hooks/oracle.ts' },
+    { k: 'Lane one', name: 'AST Sonar triage', short: 'Code versus comment via ts.createScanner.', d: 'Classifies S1523, S4790, and S1440 as TRUE_POSITIVE, FALSE_POSITIVE, or NEEDS_REVIEW. Surfaces non-TP items for manual review and never auto-suppresses them.', ref: 'src/sonar/triage.ts' },
+    { k: 'Lane two', name: 'Concern mutation', short: 'Flips >= to > to verify tests bite.', d: 'Formats flake evidence and mutates numeric boundaries. Expects focused new tests to fail (killed) and restores bytes in finally. Simulated seed=0 in demo mode.', ref: 'src/verification/concern-mutation.ts' },
+    { k: 'Lane three', name: 'VEX reachability', short: 'Screens if advisory applies here.', d: 'Inspects package-lock.json, package.json, and src/ imports for package-level VEX status. Skips not_affected CVEs before spawning Tirion.', ref: 'src/verification/reachability.ts' },
+    { k: 'Briefing', name: 'Hash-chained ledger', short: 'Links receipts into one rootHash.', d: 'Chains contract, checkpoint, oracle, Sonar, and proof hashes through each task’s receipts. Editing any entry breaks verification against shift state.', ref: 'src/report/ledger.ts' },
+  ];
+  let svSel = 0;
+  function renderSV() {
+    document.getElementById('svCards').innerHTML = SV.map((s, i) =>
+      `<button class="item ${i === svSel ? 'selected safe' : ''}" data-i="${i}" type="button">
+        <div class="item-kicker safe">${s.k}</div><h4>${s.name}</h4><p>${s.short}</p>
+      </button>`
+    ).join('');
+    const s = SV[svSel];
+    document.getElementById('svDetail').innerHTML = `<div class="detail-panel safe"><h4>${s.name} (${s.k})</h4><p>${s.d}</p><code>${s.ref}</code></div>`;
+    document.querySelectorAll('#svCards button.item').forEach(el => el.onclick = () => { svSel = +el.dataset.i; renderSV(); });
+  }
+
+  renderCrumbs();
+  renderP1Seq();
+  renderLanes();
+  renderP2();
+  renderBFS();
+  evalT9();
+  renderSV();
+})();
+</script>
+</body>
+</html>
