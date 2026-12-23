@@ -1,13 +1,13 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2026-12-22T19:07:47.644Z",
+  "verifiedAt": "2026-12-23T09:31:41.073Z",
   "theoremsFile": "verification/rattle/theorems.antt",
-  "theoremsSha256": "6b673448c129bdbadeea25d946f1ca274f0dcd8b3c45c3756f754784073ec989",
+  "theoremsSha256": "92e800a3edf8abe07a1505317cfe651048a262b145e3eb29f8dddb8b0e174bbf",
   "kernelSpecFile": "verification/rattle/nightshift_kernel.rtl",
-  "kernelSpecSha256": "e7a1ff6f5c5469dea337230f833c076c57607793b8dacd5ece660074065229e1",
+  "kernelSpecSha256": "a4a549d4e1b90c078b3734e407413bd015a85c7ae9b4ab17a847ec7521fb9ba8",
   "verifiedKernelFile": "src/verification/verified-kernel.ts",
-  "verifiedKernelSha256": "768bbdb544429d179b24b004e09991b35152c29b6a7cac82ac0d3f9614302b58",
-  "vectorDigest": "c46ee8772301d478a994371a4c98a5e5a5628a8809f767313e694f782eb59550",
+  "verifiedKernelSha256": "59f872c07659fe7351bc933a239de7f8b92fb9aa039b790b543fd5edcfc72009",
+  "vectorDigest": "4264098edfd90eceb470bf73dc1948a79b2831ccea628a4a7ca8f3bc30e94b2b",
   "counts": {
     "guardrail": 1024,
     "cleanup": 20,
@@ -17,7 +17,8 @@
     "budget": 360,
     "reviewGate": 288,
     "authorityDispatch": 288,
-    "total": 2088
+    "sonarTriage": 96,
+    "total": 2184
   },
   "domainCoverage": {
     "guardrail": "exhaustive-1024-all-bool-tuples",
@@ -27,17 +28,22 @@
     "admission": "exhaustive-48-all-tuples",
     "budget": "bounded-grid-budget-0-2-4-iters-0..3-cost-0..3",
     "reviewGate": "bounded-grid-agents-0..1-rounds-0..2-verdicts-qg",
-    "authorityDispatch": "bounded-grid-contract-budget-reversible-morning-routing"
+    "authorityDispatch": "bounded-grid-contract-budget-reversible-morning-routing",
+    "sonarTriage": "exhaustive-96-triage-regression-suppression-grid"
   },
   "mismatches": 0,
   "runtimeHookCheck": {
     "checked": 1024,
     "mismatches": 0
   },
+  "runtimeTriageCheck": {
+    "checked": 9,
+    "mismatches": 0
+  },
   "anttVerdict": "accepted",
   "anttExitCode": 0,
   "anttVersion": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-85bd2f65f4b413ea9b869aef7c445f59ee3272db)",
   "anttCommand": "antt check --no-cache <generated-conformance-witness.antt> (mounts nightshift=verification/rattle)",
-  "anttStdout": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-85bd2f65f4b413ea9b869aef7c445f59ee3272db)\n/tmp/nightshift-conformance-aq6Rt5/witness.antt: 36 declaration(s) admitted, 0 rejected, 0 with holes",
-  "anttDurationMs": 7820.41
+  "anttStdout": "antt 0.0.0 (build src-84206f3683e9863fa6b36ad2603925dcde76001f6a97e32112480b8f396e57ec.bid-85bd2f65f4b413ea9b869aef7c445f59ee3272db)\n/tmp/nightshift-conformance-lKgk2G/witness.antt: 38 declaration(s) admitted, 0 rejected, 0 with holes",
+  "anttDurationMs": 8960.95
 }

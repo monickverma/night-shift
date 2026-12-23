@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { evaluateGuardrailHook, setKillSwitch } from '../hooks/guardrails.js';
+import { buildMorningDecisions } from '../report/morning-decisions.js';
+import type { SonarIssue } from '../sonar/client.js';
+import { buildRegressionCheck, triageIssues } from '../sonar/triage.js';
+import type { ShiftState } from '../types.js';
 import {
   admissionGateKernel,
   authorityDispatchKernel,
@@ -13,6 +17,7 @@ import {
   crashRecoveryParallelKernel,
   evaluateGuardrailKernel,
   reviewGateKernel,
+  sonarTriageGateKernel,
   toGuardrailRuleId,
   type AdmissionGateInput,
   type AuthorityDispatchDecision,
@@ -27,6 +32,8 @@ import {
   type ReviewGateInput,
   type SharedGitObject,
   type ShiftBudgetState,
+  type SonarTriageGateDecision,
+  type SonarTriageGateInput,
 } from './verified-kernel.js';
 
 export interface GuardrailConformanceVector {
@@ -74,6 +81,11 @@ export interface AuthorityDispatchConformanceVector {
   readonly expected: AuthorityDispatchDecision;
 }
 
+export interface SonarTriageConformanceVector {
+  readonly input: SonarTriageGateInput;
+  readonly expected: SonarTriageGateDecision;
+}
+
 export interface ConformanceVectorSet {
   readonly guardrail: readonly GuardrailConformanceVector[];
   readonly cleanup: readonly CleanupConformanceVector[];
@@ -83,6 +95,7 @@ export interface ConformanceVectorSet {
   readonly budget: readonly BudgetConformanceVector[];
   readonly reviewGate: readonly ReviewGateConformanceVector[];
   readonly authorityDispatch: readonly AuthorityDispatchConformanceVector[];
+  readonly sonarTriage: readonly SonarTriageConformanceVector[];
   readonly totalTuples: number;
   readonly vectorDigest: string;
 }
@@ -96,10 +109,17 @@ export interface ConformanceCounts {
   readonly budget: number;
   readonly reviewGate: number;
   readonly authorityDispatch: number;
+  readonly sonarTriage: number;
   readonly total: number;
 }
 
 export interface RuntimeHookConformanceResult {
+  readonly checked: number;
+  readonly mismatches: number;
+  readonly firstMismatch?: string;
+}
+
+export interface RuntimeTriageConformanceResult {
   readonly checked: number;
   readonly mismatches: number;
   readonly firstMismatch?: string;
@@ -136,9 +156,11 @@ export interface ConformanceWitnessArtifact {
     readonly budget: 'bounded-grid-budget-0-2-4-iters-0..3-cost-0..3';
     readonly reviewGate: 'bounded-grid-agents-0..1-rounds-0..2-verdicts-qg';
     readonly authorityDispatch: 'bounded-grid-contract-budget-reversible-morning-routing';
+    readonly sonarTriage: 'exhaustive-96-triage-regression-suppression-grid';
   };
   readonly mismatches: number;
   readonly runtimeHookCheck: RuntimeHookConformanceResult;
+  readonly runtimeTriageCheck?: RuntimeTriageConformanceResult;
   readonly anttVerdict: 'accepted';
   readonly anttExitCode: 0;
   readonly anttVersion: string;
@@ -159,6 +181,7 @@ export interface ProofConformanceReport {
     readonly verifiedKernelSha256: string;
   };
   readonly runtimeHookCheck: RuntimeHookConformanceResult;
+  readonly runtimeTriageCheck?: RuntimeTriageConformanceResult;
   readonly liveAnTT?: LiveAnTTConformanceResult;
   readonly error?: string;
 }
@@ -364,6 +387,32 @@ function generateAuthorityDispatchVectors(): AuthorityDispatchConformanceVector[
   return vectors;
 }
 
+function generateSonarTriageVectors(): SonarTriageConformanceVector[] {
+  const vectors: SonarTriageConformanceVector[] = [];
+  for (const hasTruePositive of BOOLS) {
+    for (const hasNonTpReview of BOOLS) {
+      for (const autoSuppressRequested of BOOLS) {
+        for (const remainingKnown of [0, 1]) {
+          for (const newWarnings of [0, 1]) {
+            for (const qualityGate of QUALITY_GATES) {
+              const input: SonarTriageGateInput = {
+                hasTruePositive,
+                hasNonTpReview,
+                autoSuppressRequested,
+                remainingKnown,
+                newWarnings,
+                qualityGate,
+              };
+              vectors.push({ input, expected: sonarTriageGateKernel(input) });
+            }
+          }
+        }
+      }
+    }
+  }
+  return vectors;
+}
+
 export function generateConformanceVectors(): ConformanceVectorSet {
   const guardrail = generateGuardrailVectors();
   const cleanup = generateCleanupVectors();
@@ -373,6 +422,7 @@ export function generateConformanceVectors(): ConformanceVectorSet {
   const budget = generateBudgetVectors();
   const reviewGate = generateReviewGateVectors();
   const authorityDispatch = generateAuthorityDispatchVectors();
+  const sonarTriage = generateSonarTriageVectors();
   const totalTuples =
     guardrail.length +
     cleanup.length +
@@ -381,7 +431,8 @@ export function generateConformanceVectors(): ConformanceVectorSet {
     admission.length +
     budget.length +
     reviewGate.length +
-    authorityDispatch.length;
+    authorityDispatch.length +
+    sonarTriage.length;
 
   const payload = JSON.stringify({
     guardrail,
@@ -392,6 +443,7 @@ export function generateConformanceVectors(): ConformanceVectorSet {
     budget,
     reviewGate,
     authorityDispatch,
+    sonarTriage,
   });
   return {
     guardrail,
@@ -402,6 +454,7 @@ export function generateConformanceVectors(): ConformanceVectorSet {
     budget,
     reviewGate,
     authorityDispatch,
+    sonarTriage,
     totalTuples,
     vectorDigest: sha256String(payload),
   };
@@ -528,6 +581,22 @@ function renderAuthorityDispatchCheck(v: AuthorityDispatchConformanceVector): st
   return `evaluateAuthorityDispatch ${inp} ≡ ${exp}`;
 }
 
+function renderSonarTriageCheck(v: SonarTriageConformanceVector): string {
+  const inp =
+    `(record { hasTruePositive = ${anttBool(v.input.hasTruePositive)}; ` +
+    `hasNonTpReview = ${anttBool(v.input.hasNonTpReview)}; ` +
+    `autoSuppressRequested = ${anttBool(v.input.autoSuppressRequested)}; ` +
+    `remainingKnown = ${anttNat(v.input.remainingKnown)}; ` +
+    `newWarnings = ${anttNat(v.input.newWarnings)}; ` +
+    `qualityGate = ${v.input.qualityGate} })`;
+  const exp =
+    `(record { canRemediate = ${anttBool(v.expected.canRemediate)}; ` +
+    `canAdmitClean = ${anttBool(v.expected.canAdmitClean)}; ` +
+    `mustSurfaceManualReview = ${anttBool(v.expected.mustSurfaceManualReview)}; ` +
+    `autoSuppressed = ${anttBool(v.expected.autoSuppressed)} })`;
+  return `evaluateSonarTriageGate ${inp} ≡ ${exp}`;
+}
+
 function renderReflProofs(count: number): string {
   const items: string[] = [];
   for (let i = 0; i < count; i += 1) {
@@ -569,7 +638,8 @@ export function generateAnTTWitnessSource(vectors: ConformanceVectorSet): string
     '  QG_OK, QG_WARN, QG_ERROR, admittedDraftPr,',
     '  remainingSteps, canStep, stepShift,',
     '  REVIEW_APPROVED, REVIEW_CHANGES_REQUESTED, admittedAfterIndependentReview,',
-    '  evaluateAuthorityDispatch',
+    '  evaluateAuthorityDispatch,',
+    '  evaluateSonarTriageGate',
     '',
   ].join('\n');
 
@@ -613,8 +683,13 @@ export function generateAnTTWitnessSource(vectors: ConformanceVectorSet): string
     vectors.authorityDispatch.map(renderAuthorityDispatchCheck),
     () => 'refl',
   );
+  const triageBlock = renderGroupProof(
+    'sonar_triage_witness',
+    vectors.sonarTriage.map(renderSonarTriageCheck),
+    () => 'refl',
+  );
 
-  return [header, gBlock, '', cBlock, '', rBlock, '', rpBlock, '', aBlock, '', bBlock, '', revBlock, '', authBlock, ''].join('\n');
+  return [header, gBlock, '', cBlock, '', rBlock, '', rpBlock, '', aBlock, '', bBlock, '', revBlock, '', authBlock, '', triageBlock, ''].join('\n');
 }
 
 function buildConcreteCommandForGuardrailInput(
@@ -693,6 +768,165 @@ export function verifyRuntimeHookConformance(
     }
 
     return { checked: vectors.length, mismatches, firstMismatch };
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Verifies live runtime Sonar triage, regression, and Morning Decision routing adapters
+ * (`triageIssues`, `buildRegressionCheck`, `buildMorningDecisions`) against Theorem 9.
+ */
+export function verifyRuntimeTriageConformance(): RuntimeTriageConformanceResult {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightshift-triage-conf-'));
+  try {
+    const sampleFile = path.join(tempDir, 'src', 'sample.ts');
+    fs.mkdirSync(path.dirname(sampleFile), { recursive: true });
+    fs.writeFileSync(
+      sampleFile,
+      [
+        'export function dangerous(x: string): unknown { return eval(x); }',
+        '// do not call eval(x) in comments',
+        'export const note = "createHash(\'md5\')";',
+        'export const todo = 1; // TODO: clean up',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const makeIssue = (overrides: Partial<SonarIssue>): SonarIssue => ({
+      key: 'k',
+      rule: 'typescript:S1523',
+      severity: 'CRITICAL',
+      type: 'SECURITY_HOTSPOT',
+      component: 'src/sample.ts',
+      line: 1,
+      message: 'fixture',
+      ...overrides,
+    });
+
+    const fixtureCases: readonly { readonly name: string; readonly issue: SonarIssue; readonly expectedVerdict: 'TRUE_POSITIVE' | 'FALSE_POSITIVE' | 'NEEDS_REVIEW' }[] = [
+      { name: 'active_tp', issue: makeIssue({ key: 'tp-1', line: 1 }), expectedVerdict: 'TRUE_POSITIVE' },
+      { name: 'comment_fp', issue: makeIssue({ key: 'fp-comment', line: 2 }), expectedVerdict: 'FALSE_POSITIVE' },
+      { name: 'string_fp', issue: makeIssue({ key: 'fp-string', rule: 'typescript:S4790', line: 3 }), expectedVerdict: 'FALSE_POSITIVE' },
+      { name: 'unknown_rule_needs_review', issue: makeIssue({ key: 'nr-unknown', rule: 'typescript:S1135', type: 'CODE_SMELL', severity: 'INFO', line: 4 }), expectedVerdict: 'NEEDS_REVIEW' },
+      { name: 'path_escape_needs_review', issue: makeIssue({ key: 'nr-escape', component: '../outside.ts', line: 1 }), expectedVerdict: 'NEEDS_REVIEW' },
+    ];
+
+    let checked = 0;
+    let mismatches = 0;
+    let firstMismatch: string | undefined;
+    const recordMismatch = (msg: string): void => {
+      mismatches += 1;
+      if (!firstMismatch) {
+        firstMismatch = msg;
+      }
+    };
+
+    const receipts = triageIssues(tempDir, fixtureCases.map((c) => c.issue));
+    for (let i = 0; i < fixtureCases.length; i += 1) {
+      checked += 1;
+      const fc = fixtureCases[i];
+      const r = receipts[i];
+      if (!r || r.verdict !== fc.expectedVerdict) {
+        recordMismatch(`fixture=${fc.name} expected=${fc.expectedVerdict} actual=${String(r?.verdict)}`);
+      }
+      if (fc.expectedVerdict !== 'TRUE_POSITIVE') {
+        const decision = sonarTriageGateKernel({
+          hasTruePositive: false,
+          hasNonTpReview: true,
+          autoSuppressRequested: false,
+          remainingKnown: 0,
+          newWarnings: 0,
+          qualityGate: 'QG_OK',
+        });
+        if (!decision.mustSurfaceManualReview || decision.autoSuppressed || decision.canAdmitClean) {
+          recordMismatch(`kernel refused non-TP routing invariant for ${fc.name}`);
+        }
+      }
+    }
+
+    // Mixed TP + unknown-rule NEEDS_REVIEW routed through buildMorningDecisions on a passed task
+    checked += 1;
+    const mixedReceipts = [receipts[0], receipts[3]];
+    const mixedKernel = sonarTriageGateKernel({
+      hasTruePositive: true,
+      hasNonTpReview: true,
+      autoSuppressRequested: false,
+      remainingKnown: 0,
+      newWarnings: 0,
+      qualityGate: 'QG_OK',
+    });
+    const now = new Date().toISOString();
+    const syntheticState: ShiftState = {
+      shiftId: 'shift-triage-conformance',
+      mode: 'demo',
+      startedAt: now,
+      updatedAt: now,
+      status: 'completed',
+      completedSteps: ['lane-sonar'],
+      skippedOnResumeSteps: [],
+      tasks: [
+        {
+          taskId: 'sonar-mixed',
+          lane: 'sonar-remediation',
+          title: 'Mixed Sonar findings fixture',
+          status: 'passed',
+          prDraft: true,
+          iterations: 1,
+          durationMs: 10,
+          estimatedCostUsd: 0.01,
+          summary: 'TP fixed alongside non-TP receipt.',
+          testsPassed: true,
+          qualityGate: 'OK',
+          loopTrace: [],
+          hookInterceptions: [],
+          triage: mixedReceipts,
+        },
+      ],
+      hookInterceptions: [],
+      crashRecoveryEvents: [],
+      sonarBefore: { bugs: 0, vulnerabilities: 0, securityHotspots: 1, codeSmells: 1, coveragePercent: 85, qualityGate: 'ERROR' },
+      sonarAfter: { bugs: 0, vulnerabilities: 0, securityHotspots: 0, codeSmells: 1, coveragePercent: 85, qualityGate: 'OK' },
+      totalCostUsd: 0.01,
+      budgetUsd: 10,
+      estimatedDevHoursSaved: 0.5,
+      killSwitchActive: false,
+    };
+    const decisions = buildMorningDecisions(syntheticState, tempDir);
+    const surfaced = decisions.some((d) => d.id.includes('nr-unknown') && d.priority === 'high');
+    if (mixedKernel.mustSurfaceManualReview !== surfaced || mixedKernel.autoSuppressed) {
+      recordMismatch(`mixed_tp_needs_review expectedSurf=${mixedKernel.mustSurfaceManualReview} actualSurf=${surfaced}`);
+    }
+
+    // Live regression checks matched against Theorem 9 kernel
+    const regCases = [
+      { afterCount: 1, newWarnings: 0, expectedPassed: false },
+      { afterCount: 0, newWarnings: 1, expectedPassed: false },
+      { afterCount: 0, newWarnings: 0, expectedPassed: true },
+    ] as const;
+    for (const rc of regCases) {
+      checked += 1;
+      const liveReg = buildRegressionCheck({
+        round: 1,
+        beforeCount: 1,
+        afterCount: rc.afterCount,
+        newWarnings: rc.newWarnings,
+        source: 'local-analyzer',
+      });
+      const kernelReg = sonarTriageGateKernel({
+        hasTruePositive: true,
+        hasNonTpReview: false,
+        autoSuppressRequested: false,
+        remainingKnown: liveReg.remaining,
+        newWarnings: liveReg.newWarnings,
+        qualityGate: 'QG_OK',
+      });
+      if (liveReg.passed !== rc.expectedPassed || liveReg.passed !== kernelReg.canAdmitClean) {
+        recordMismatch(`regression after=${rc.afterCount} new=${rc.newWarnings} live=${liveReg.passed} kernel=${kernelReg.canAdmitClean}`);
+      }
+    }
+
+    return { checked, mismatches, firstMismatch };
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -833,6 +1067,12 @@ export function writeConformanceWitness(repoRoot: string = process.cwd()): Confo
       `Runtime evaluateGuardrailHook diverged from verified kernel (${runtimeHookCheck.mismatches} mismatches): ${runtimeHookCheck.firstMismatch ?? ''}`,
     );
   }
+  const runtimeTriageCheck = verifyRuntimeTriageConformance();
+  if (runtimeTriageCheck.mismatches > 0) {
+    throw new Error(
+      `Runtime Sonar triage/regression diverged from Theorem 9 (${runtimeTriageCheck.mismatches} mismatches): ${runtimeTriageCheck.firstMismatch ?? ''}`,
+    );
+  }
 
   const liveAnTT = checkAnTTConformanceLive(root, vectors);
   if (!liveAnTT.available || !liveAnTT.executed || !liveAnTT.passed) {
@@ -860,6 +1100,7 @@ export function writeConformanceWitness(repoRoot: string = process.cwd()): Confo
       budget: vectors.budget.length,
       reviewGate: vectors.reviewGate.length,
       authorityDispatch: vectors.authorityDispatch.length,
+      sonarTriage: vectors.sonarTriage.length,
       total: vectors.totalTuples,
     },
     domainCoverage: {
@@ -871,9 +1112,11 @@ export function writeConformanceWitness(repoRoot: string = process.cwd()): Confo
       budget: 'bounded-grid-budget-0-2-4-iters-0..3-cost-0..3',
       reviewGate: 'bounded-grid-agents-0..1-rounds-0..2-verdicts-qg',
       authorityDispatch: 'bounded-grid-contract-budget-reversible-morning-routing',
+      sonarTriage: 'exhaustive-96-triage-regression-suppression-grid',
     },
     mismatches: 0,
     runtimeHookCheck,
+    runtimeTriageCheck,
     anttVerdict: 'accepted',
     anttExitCode: 0,
     anttVersion: liveAnTT.anttVersion ?? 'antt 0.0.0',
@@ -937,11 +1180,13 @@ export function verifyProofToRuntimeConformance(
     budget: vectors.budget.length,
     reviewGate: vectors.reviewGate.length,
     authorityDispatch: vectors.authorityDispatch.length,
+    sonarTriage: vectors.sonarTriage.length,
     total: vectors.totalTuples,
   };
   // An unbound witness cannot certify this source tree. Reject it before
   // creating the hook fixtures, and report that no live cases were run.
   let runtimeHookCheck: RuntimeHookConformanceResult = { checked: 0, mismatches: 0 };
+  let runtimeTriageCheck: RuntimeTriageConformanceResult = { checked: 0, mismatches: 0 };
   const bindings = {
     theoremsSha256: fs.existsSync(theoremsPath) ? sha256File(theoremsPath) : '',
     kernelSpecSha256: fs.existsSync(kernelSpecPath) ? sha256File(kernelSpecPath) : '',
@@ -1001,7 +1246,23 @@ export function verifyProofToRuntimeConformance(
       vectorDigest: vectors.vectorDigest,
       bindings,
       runtimeHookCheck,
+      runtimeTriageCheck,
       error: `evaluateGuardrailHook diverged from verified kernel: ${runtimeHookCheck.firstMismatch ?? ''}`,
+    };
+  }
+
+  runtimeTriageCheck = verifyRuntimeTriageConformance();
+  if (runtimeTriageCheck.mismatches > 0) {
+    return {
+      present: true,
+      valid: false,
+      counts,
+      mismatches: runtimeTriageCheck.mismatches,
+      vectorDigest: vectors.vectorDigest,
+      bindings,
+      runtimeHookCheck,
+      runtimeTriageCheck,
+      error: `Runtime Sonar triage/regression diverged from Theorem 9: ${runtimeTriageCheck.firstMismatch ?? ''}`,
     };
   }
 
@@ -1018,6 +1279,7 @@ export function verifyProofToRuntimeConformance(
         vectorDigest: vectors.vectorDigest,
         bindings,
         runtimeHookCheck,
+        runtimeTriageCheck,
         liveAnTT,
         error: `Live AnTT conformance check failed (exit=${liveAnTT.exitCode}): ${liveAnTT.stderr || liveAnTT.stdout}`,
       };
@@ -1032,6 +1294,7 @@ export function verifyProofToRuntimeConformance(
     vectorDigest: vectors.vectorDigest,
     bindings,
     runtimeHookCheck,
+    runtimeTriageCheck,
     ...(liveAnTT ? { liveAnTT } : {}),
   };
 }

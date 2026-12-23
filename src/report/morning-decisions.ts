@@ -82,9 +82,15 @@ export function buildMorningDecisions(
   };
 
   // 1. Every honest escalation / skipped / failed task gets a high-priority 1-line decision question
+  const queuedTriageKeys = new Set<string>();
   for (const task of state.tasks) {
     if (task.status !== 'needs_human' && task.status !== 'skipped' && task.status !== 'failed') {
       continue;
+    }
+    for (const receipt of task.triage ?? []) {
+      if (receipt.verdict !== 'TRUE_POSITIVE') {
+        queuedTriageKeys.add(receipt.key);
+      }
     }
     const isIssueSpec = task.lane === 'issue-to-pr' && task.status === 'skipped';
     const isBreakingDep = task.lane === 'dep-cve-upgrade';
@@ -127,6 +133,33 @@ export function buildMorningDecisions(
       context: task.humanActionRequired ?? task.failureReason ?? task.summary,
       quickReplies,
     });
+  }
+
+  // 1b. Theorem 9 defense-in-depth: any non-TP triage receipt carried on a non-escalated
+  // task (e.g., mixed TP + FALSE_POSITIVE / NEEDS_REVIEW) MUST still surface in Morning Decisions.
+  for (const task of state.tasks) {
+    if (task.status === 'needs_human' || task.status === 'skipped' || task.status === 'failed') {
+      continue;
+    }
+    for (const receipt of task.triage ?? []) {
+      if (receipt.verdict === 'TRUE_POSITIVE' || queuedTriageKeys.has(receipt.key)) {
+        continue;
+      }
+      queuedTriageKeys.add(receipt.key);
+      pushItem({
+        id: `triage-review-${receipt.key.replace(/[^a-zA-Z0-9]/g, '-')}`,
+        lane: task.lane,
+        taskId: task.taskId,
+        priority: 'high',
+        question: `Manual review (${receipt.verdict}): ${receipt.rule} in ${receipt.component}:${receipt.line} — confirm false positive, remediate, or keep open?`,
+        context: receipt.evidence,
+        quickReplies: [
+          'Confirm false positive (keep documented; never auto-suppress)',
+          'Remediate in follow-up shift',
+          'Assign to human engineer',
+        ],
+      });
+    }
   }
 
   // 2. Ready draft PR sign-off question (batch or per-PR merge intent)

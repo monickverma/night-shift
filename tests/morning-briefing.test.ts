@@ -123,7 +123,7 @@ describe('morning briefing generator', () => {
         plantedBugsCaught: 4,
         plantedBugsTotal: 4,
         anttProofStatus: 'verified',
-        anttTheoremsProved: 6,
+        anttTheoremsProved: 9,
         anttReceiptHash: 'a'.repeat(64) + '<img src=x>',
       },
     };
@@ -136,19 +136,19 @@ describe('morning briefing generator', () => {
     expect(html).toContain('120,322 Transitions');
     expect(html).toContain('6/6 passed');
     expect(html).toContain('4/4 caught');
-    expect(html).toContain('6/6 proved');
+    expect(html).toContain('9/9 proved');
     expect(html).toContain('&lt;img src=x&gt;');
     expect(html).not.toContain('<img src=x>');
 
     expect(md).toContain('## Formal Mathematical Proofs & Exhaustive Model Check');
     expect(md).toContain('15,624 reachable states');
     expect(md).toContain('4/4 caught');
-    expect(md).toContain('6/6 proved');
+    expect(md).toContain('9/9 proved');
 
     expect(artifacts.standupScript).toContain('15,624 reachable states');
     expect(artifacts.standupScript).toContain('zero counterexamples');
     expect(artifacts.standupScript).toContain('4 of 4 planted bugs');
-    expect(artifacts.standupScript).toContain('6 machine-checked AnTT theorems proved');
+    expect(artifacts.standupScript).toContain('9 machine-checked AnTT theorems proved');
   });
 
   it('renders pending AnTT status cleanly when proof receipt is not yet verified', () => {
@@ -174,8 +174,8 @@ describe('morning briefing generator', () => {
     const html = fs.readFileSync(artifacts.htmlPath, 'utf8');
     const md = fs.readFileSync(artifacts.mdPath, 'utf8');
 
-    expect(html).toContain('Pending (0/6 proved)');
-    expect(md).toContain('Pending (0/6 proved)');
+    expect(html).toContain('Pending (0/9 proved)');
+    expect(md).toContain('Pending (0/9 proved)');
     expect(artifacts.standupScript).toContain('15,624 reachable states');
     expect(artifacts.standupScript).not.toContain('machine-checked AnTT theorems proved');
   });

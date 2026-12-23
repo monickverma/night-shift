@@ -9,6 +9,7 @@ coverage/
 .nightshift/authority-contract.json*
 .nightshift/authority-contract.live.json*
 .nightshift/morning-decisions.json*
+.nightshift/overnight.pid
 .omega/
 .scannerwork/
 *.sqlite

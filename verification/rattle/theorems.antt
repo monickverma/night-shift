@@ -9,6 +9,7 @@
 --   6. src/config.ts & orchestrator  — Theorem 6: Budget & Iteration Termination
 --   7. src/workflows/review-loop.ts  — Theorem 7: Independent Multi-Agent Review Non-Circularity
 --   8. src/workflows/authority-contract.ts — Theorem 8: Pre-Shift Authority Contract & Morning Queue Routing
+--   9. src/sonar/triage.ts & sonar-remediation.ts — Theorem 9: Sonar Triage & Regression Gate Honesty
 
 -- ============================================================================
 -- Section 0: Constructive Cubical Core (Paths, Booleans, Naturals, Lists)
@@ -746,3 +747,128 @@ theorem8_authority_contract_soundness inp =
     let r2 = and_false_right_of_false (leb (inp.spend + inp.taskCost) inp.authorityBudget) _ r1 in
     let r3 = and_false_right_of_false inp.contractLocked _ r2 in
     (r3, hneeds))
+
+-- ============================================================================
+-- Section 8: Sonar Triage & Regression Gate Honesty (src/sonar/triage.ts,
+--            src/workflows/lanes/sonar-remediation.ts, morning-decisions.ts)
+--   Theorem 9: Non-TP findings (FALSE_POSITIVE / NEEDS_REVIEW) are never
+--              auto-suppressed and always route to manual review; illegal
+--              auto-suppression requests block both remediation and clean
+--              admission; clean admission requires remainingKnown = 0,
+--              newWarnings = 0, qualityGate = QG_OK, and no non-TP findings.
+-- ============================================================================
+
+pub record SonarTriageGateInput : Type 0 where
+  pub hasTruePositive : Bool
+  pub hasNonTpReview : Bool
+  pub autoSuppressRequested : Bool
+  pub remainingKnown : Nat
+  pub newWarnings : Nat
+  pub qualityGate : QualityGate
+
+pub record SonarTriageGateDecision : Type 0 where
+  pub canRemediate : Bool
+  pub canAdmitClean : Bool
+  pub mustSurfaceManualReview : Bool
+  pub autoSuppressed : Bool
+
+abbrev pub evaluateSonarTriageGate : SonarTriageGateInput → SonarTriageGateDecision
+evaluateSonarTriageGate inp =
+  record {
+    canRemediate = inp.hasTruePositive && not inp.autoSuppressRequested;
+    canAdmitClean =
+      isZero inp.remainingKnown
+      && (isZero inp.newWarnings
+          && (isQualityGateOk inp.qualityGate
+              && (not inp.hasNonTpReview && not inp.autoSuppressRequested)));
+    mustSurfaceManualReview = inp.hasNonTpReview || inp.autoSuppressRequested;
+    autoSuppressed = false
+  }
+
+pub isZero_true_implies_zero : (n : Nat) → isZero n ≡ true → n ≡ zero
+isZero_true_implies_zero zero _ = refl
+isZero_true_implies_zero (suc _) h = absurd (false≢true h)
+
+pub or_true_left : (a b : Bool) → a ≡ true → (a || b) ≡ true
+or_true_left true _ _ = refl
+or_true_left false _ ha = absurd (false≢true ha)
+
+pub or_true_right : (a b : Bool) → b ≡ true → (a || b) ≡ true
+or_true_right true _ _ = refl
+or_true_right false true _ = refl
+or_true_right false false hb = absurd (false≢true hb)
+
+pub and_false_left_of_false : (a b : Bool) → a ≡ false → (a && b) ≡ false
+and_false_left_of_false true _ ha = absurd (true≢false ha)
+and_false_left_of_false false _ _ = refl
+
+-- THEOREM 9: Sonar Triage & Regression Gate Honesty
+-- 1. If any finding requires manual review (`hasNonTpReview ≡ true`), then:
+--      - `mustSurfaceManualReview ≡ true`,
+--      - `autoSuppressed ≡ false`,
+--      - `canAdmitClean ≡ false`.
+-- 2. If `canAdmitClean ≡ true`, then:
+--      - `remainingKnown ≡ zero`,
+--      - `newWarnings ≡ zero`,
+--      - `qualityGate ≡ QG_OK`,
+--      - `hasNonTpReview ≡ false`,
+--      - `autoSuppressRequested ≡ false`.
+-- 3. If `autoSuppressRequested ≡ true`, then:
+--      - `canRemediate ≡ false`,
+--      - `canAdmitClean ≡ false`,
+--      - `mustSurfaceManualReview ≡ true`,
+--      - `autoSuppressed ≡ false`.
+-- 4. If `canRemediate ≡ true`, then:
+--      - `hasTruePositive ≡ true`,
+--      - `autoSuppressRequested ≡ false`.
+pub theorem9_sonar_triage_honesty :
+    (inp : SonarTriageGateInput)
+    → (inp.hasNonTpReview ≡ true
+        → ((evaluateSonarTriageGate inp).mustSurfaceManualReview ≡ true)
+          × ((evaluateSonarTriageGate inp).autoSuppressed ≡ false)
+          × ((evaluateSonarTriageGate inp).canAdmitClean ≡ false))
+      × ((evaluateSonarTriageGate inp).canAdmitClean ≡ true
+        → (inp.remainingKnown ≡ zero)
+          × (inp.newWarnings ≡ zero)
+          × (inp.qualityGate ≡ QG_OK)
+          × (inp.hasNonTpReview ≡ false)
+          × (inp.autoSuppressRequested ≡ false))
+      × (inp.autoSuppressRequested ≡ true
+        → ((evaluateSonarTriageGate inp).canRemediate ≡ false)
+          × ((evaluateSonarTriageGate inp).canAdmitClean ≡ false)
+          × ((evaluateSonarTriageGate inp).mustSurfaceManualReview ≡ true)
+          × ((evaluateSonarTriageGate inp).autoSuppressed ≡ false))
+      × ((evaluateSonarTriageGate inp).canRemediate ≡ true
+        → (inp.hasTruePositive ≡ true)
+          × (inp.autoSuppressRequested ≡ false))
+theorem9_sonar_triage_honesty inp =
+  (λ hnon.
+    let hmust = or_true_left inp.hasNonTpReview inp.autoSuppressRequested hnon in
+    let hnotNon : not inp.hasNonTpReview ≡ false = ap not hnon in
+    let r0 = and_false_left_of_false (not inp.hasNonTpReview) (not inp.autoSuppressRequested) hnotNon in
+    let r1 = and_false_right_of_false (isQualityGateOk inp.qualityGate) _ r0 in
+    let r2 = and_false_right_of_false (isZero inp.newWarnings) _ r1 in
+    let r3 = and_false_right_of_false (isZero inp.remainingKnown) _ r2 in
+    (hmust, refl, r3),
+   λ hclean.
+    let p1 = and_true_both (isZero inp.remainingKnown) _ hclean in
+    let p2 = and_true_both (isZero inp.newWarnings) _ p1.1 in
+    let p3 = and_true_both (isQualityGateOk inp.qualityGate) _ p2.1 in
+    let p4 = and_true_both (not inp.hasNonTpReview) (not inp.autoSuppressRequested) p3.1 in
+    (isZero_true_implies_zero inp.remainingKnown p1.0,
+     isZero_true_implies_zero inp.newWarnings p2.0,
+     isQualityGateOk_true inp.qualityGate p3.0,
+     not_true_implies_false inp.hasNonTpReview p4.0,
+     not_true_implies_false inp.autoSuppressRequested p4.1),
+   λ hsup.
+    let hnotSup : not inp.autoSuppressRequested ≡ false = ap not hsup in
+    let hrem = and_false_right_of_false inp.hasTruePositive (not inp.autoSuppressRequested) hnotSup in
+    let r0 = and_false_right_of_false (not inp.hasNonTpReview) (not inp.autoSuppressRequested) hnotSup in
+    let r1 = and_false_right_of_false (isQualityGateOk inp.qualityGate) _ r0 in
+    let r2 = and_false_right_of_false (isZero inp.newWarnings) _ r1 in
+    let r3 = and_false_right_of_false (isZero inp.remainingKnown) _ r2 in
+    let hmust = or_true_right inp.hasNonTpReview inp.autoSuppressRequested hsup in
+    (hrem, r3, hmust, refl),
+   λ hrem.
+    let p = and_true_both inp.hasTruePositive (not inp.autoSuppressRequested) hrem in
+    (p.0, not_true_implies_false inp.autoSuppressRequested p.1))

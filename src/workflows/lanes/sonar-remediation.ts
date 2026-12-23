@@ -23,6 +23,11 @@ import {
 } from '../../sonar/triage.js';
 import { isDeferralAnswer } from '../authority-contract.js';
 import { executeRecursiveReviewLoop } from '../review-loop.js';
+import {
+  sonarTriageGateKernel,
+  toKernelQualityGate,
+  type SonarTriageGateDecision,
+} from '../../verification/verified-kernel.js';
 
 export interface LaneRunContext {
   readonly shiftId: string;
@@ -140,6 +145,33 @@ function prepareSonarWorktree(
   }
 }
 
+function buildManualReviewTasks(
+  taskId: string,
+  nonTpReceipts: readonly TriageReceipt[],
+  startMs: number,
+  initialTrace: readonly BrainHandsLoopEntry[],
+  gateStatus: 'OK' | 'WARN' | 'ERROR',
+): LaneTaskResult[] {
+  return nonTpReceipts.map((r) => ({
+    taskId: `${taskId}-review-${r.key.replace(/[^a-zA-Z0-9]/g, '-')}`,
+    lane: 'sonar-remediation',
+    title: `Manual review: ${r.verdict} — ${r.rule} in ${r.component}`,
+    status: 'needs_human',
+    prDraft: false,
+    iterations: 0,
+    durationMs: Date.now() - startMs,
+    estimatedCostUsd: 0,
+    summary: r.evidence,
+    failureReason: `Triage classified ${r.rule} @ ${r.component}:${r.line} as ${r.verdict}. No automatic suppression applied.`,
+    humanActionRequired: 'Inspect this finding manually before suppressing or remediating.',
+    testsPassed: false,
+    qualityGate: gateStatus === 'ERROR' ? 'ERROR' : 'WARN',
+    loopTrace: [...initialTrace],
+    hookInterceptions: [],
+    triage: [r],
+  }));
+}
+
 export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<LaneTaskResult[]> {
   const startMs = Date.now();
   const taskId = `sonar-${ctx.shiftId.slice(-6)}`;
@@ -183,7 +215,16 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
     ].join('; '),
   });
 
-  if (issues.length === 0 || tpIssues.length === 0) {
+  const initialTriageGate = sonarTriageGateKernel({
+    hasTruePositive: tpIssues.length > 0,
+    hasNonTpReview: nonTpReceipts.length > 0,
+    autoSuppressRequested: false,
+    remainingKnown: tpIssues.length,
+    newWarnings: 0,
+    qualityGate: 'QG_OK',
+  });
+
+  if (issues.length === 0 || !initialTriageGate.canRemediate) {
     let cloudGateStatus: 'OK' | 'WARN' | 'ERROR' = 'OK';
     if (ctx.mode === 'live' && ctx.sonarClient.hasCloudAccess()) {
       try {
@@ -198,24 +239,13 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
       }
     }
 
-    const manualReviewTasks: LaneTaskResult[] = nonTpReceipts.map((r) => ({
-      taskId: `${taskId}-review-${r.key.replace(/[^a-zA-Z0-9]/g, '-')}`,
-      lane: 'sonar-remediation',
-      title: `Manual review: ${r.verdict} — ${r.rule} in ${r.component}`,
-      status: 'needs_human',
-      prDraft: false,
-      iterations: 0,
-      durationMs: Date.now() - startMs,
-      estimatedCostUsd: 0,
-      summary: r.evidence,
-      failureReason: `Triage classified ${r.rule} @ ${r.component}:${r.line} as ${r.verdict}. No automatic suppression applied.`,
-      humanActionRequired: 'Inspect this finding manually before suppressing or remediating.',
-      testsPassed: false,
-      qualityGate: cloudGateStatus === 'ERROR' ? 'ERROR' : 'WARN',
-      loopTrace: [...initialTrace],
-      hookInterceptions: [],
-      triage: [r],
-    }));
+    const manualReviewTasks = buildManualReviewTasks(
+      taskId,
+      nonTpReceipts,
+      startMs,
+      initialTrace,
+      cloudGateStatus,
+    );
 
     if (issues.length > 0) {
       // Never append a misleading 'passed' summary when findings still need human review.
@@ -330,6 +360,7 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
     let lastWorkerStderr = '';
     let lastWorkerExitCode = 0;
     let lastRemainingCount = issues.length;
+    let lastTriageGate: SonarTriageGateDecision = initialTriageGate;
 
     const beforeKnownIssues = scanLocalSonarIssues(scanRoot);
     const beforeIssueKeys = new Set(beforeKnownIssues.map((i) => `${i.rule}:${i.component}:${i.line}`));
@@ -403,13 +434,21 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
         });
         regressionChecks.push(regCheck);
         const gate = await ctx.sonarClient.fetchQualityGate(scanRoot, 86);
+        lastTriageGate = sonarTriageGateKernel({
+          hasTruePositive: tpIssues.length > 0,
+          hasNonTpReview: nonTpReceipts.length > 0,
+          autoSuppressRequested: false,
+          remainingKnown: regCheck.remaining,
+          newWarnings: regCheck.newWarnings,
+          qualityGate: toKernelQualityGate(gate.status),
+        });
 
         harness.recordStep({
           iteration: round,
           phase: 'verify',
           actor: 'verifier',
           tool: 'run_command',
-          summary: `Round ${round} post-patch Sonar scan (local-analyzer): ${tpIssues.length} TP -> ${remainingKnown.length} remaining, ${newWarnings} new warning(s); gate=${gate.status} (${gate.source}).`,
+          summary: `Round ${round} post-patch Sonar scan (local-analyzer): ${tpIssues.length} TP -> ${remainingKnown.length} remaining, ${newWarnings} new warning(s); gate=${gate.status} (${gate.source}); triageClean=${lastTriageGate.canAdmitClean}, manualReview=${lastTriageGate.mustSurfaceManualReview}.`,
         });
 
         const afterContent = harness.readFile(targetRel, { iteration: round, actor: 'reviewer' }).content ?? '';
@@ -452,13 +491,21 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
         : undefined;
     const browserOk = browserVerify === undefined || browserVerify.passed;
     const passed = reviewLoop.admitted && browserOk;
+    const manualReviewTasks =
+      lastTriageGate.mustSurfaceManualReview || nonTpReceipts.length > 0
+        ? buildManualReviewTasks(taskId, nonTpReceipts, startMs, initialTrace, lastOutcome.qualityGate)
+        : [];
+    const manualReviewNote =
+      manualReviewTasks.length > 0
+        ? ` ${manualReviewTasks.length} non-TP finding(s) routed to manual review (never auto-suppressed).`
+        : '';
 
     const pr = passed
       ? openDraftPr({
           worktreePath,
           branch,
           title: `[Night Shift] Remediate ${issues.length} SonarQube security & code smell findings`,
-          body: `Automated overnight remediation via Omega + Tirion.\n\n- Issues resolved: ${issues.length - lastRemainingCount}\n- Independent review rounds: ${reviewLoop.rounds.length} (APPROVED)\n- Quality Gate: ${lastOutcome.qualityGate}${browserVerify?.ran ? `\n- browser_verify: PASS (${browserVerify.targetUrl ?? 'loopback'})` : ''}`,
+          body: `Automated overnight remediation via Omega + Tirion.\n\n- Issues resolved: ${issues.length - lastRemainingCount}\n- Independent review rounds: ${reviewLoop.rounds.length} (APPROVED)\n- Quality Gate: ${lastOutcome.qualityGate}${manualReviewTasks.length > 0 ? `\n- Manual review required: ${manualReviewTasks.length} non-TP finding(s) queued in Morning Decisions (never auto-suppressed)` : ''}${browserVerify?.ran ? `\n- browser_verify: PASS (${browserVerify.targetUrl ?? 'loopback'})` : ''}`,
           reviewedDiff: ctx.mode === 'live' ? lastOutcome.diffPreview : undefined,
           dryRun: ctx.mode === 'demo',
           killSwitchPath: ctx.killSwitchPath,
@@ -470,18 +517,17 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
       phase: 'admit',
       actor: 'verifier',
       summary: pr
-        ? `Draft PR ready (${pr.prUrl}) after ${reviewLoop.rounds.length} independent review round(s); human merge required.`
-        : `Admission gate refused PR (${reviewLoop.rejectionSummary ?? `remaining=${lastRemainingCount}, gate=${lastOutcome.qualityGate}`}).`,
+        ? `Draft PR ready (${pr.prUrl}) after ${reviewLoop.rounds.length} independent review round(s); human merge required.${manualReviewNote}`
+        : `Admission gate refused PR (${reviewLoop.rejectionSummary ?? `remaining=${lastRemainingCount}, gate=${lastOutcome.qualityGate}`}).${manualReviewNote}`,
     });
 
     ctx.logger.info('lane_complete', `Lane 1 resolved ${issues.length - lastRemainingCount} Sonar issue(s) across ${reviewLoop.rounds.length} review round(s)`, {
       lane: 'sonar-remediation',
       taskId,
-      data: { remaining: lastRemainingCount, gate: lastOutcome.qualityGate, reviewRounds: reviewLoop.rounds.length, passed },
+      data: { remaining: lastRemainingCount, gate: lastOutcome.qualityGate, reviewRounds: reviewLoop.rounds.length, passed, manualReviewCount: manualReviewTasks.length },
     });
 
-    return [
-      {
+    const remediationTask: LaneTaskResult = {
         taskId,
         lane: 'sonar-remediation',
         title: `Remediate ${issues.length} SonarQube vulnerabilities & security hotspots`,
@@ -494,15 +540,17 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
         durationMs: Date.now() - startMs,
         estimatedCostUsd: 0.14,
         summary: passed
-          ? `Replaced weak MD5 hashing with SHA-256, removed eval() injection hotspot, and enforced strict equality (${issues.length} -> ${lastRemainingCount} issues) across ${reviewLoop.rounds.length} Builder↔Reviewer rounds.`
-          : `Remediation did not clear independent review & admission gate (${reviewLoop.rejectionSummary ?? `remaining=${lastRemainingCount}, gate=${lastOutcome.qualityGate}`}).`,
+          ? `Replaced weak MD5 hashing with SHA-256, removed eval() injection hotspot, and enforced strict equality (${issues.length} -> ${lastRemainingCount} issues) across ${reviewLoop.rounds.length} Builder↔Reviewer rounds.${manualReviewNote}`
+          : `Remediation did not clear independent review & admission gate (${reviewLoop.rejectionSummary ?? `remaining=${lastRemainingCount}, gate=${lastOutcome.qualityGate}`}).${manualReviewNote}`,
         failureReason: passed
           ? undefined
           : !browserOk
             ? browserVerify?.detail
             : reviewLoop.rejectionSummary ?? (lastWorkerStderr || `Worker exitCode=${lastWorkerExitCode}, gate=${lastOutcome.qualityGate}.`),
         humanActionRequired: passed
-          ? undefined
+          ? manualReviewTasks.length > 0
+            ? `Review ${manualReviewTasks.length} non-TP Sonar finding(s) queued in Morning Decisions (never auto-suppressed).`
+            : undefined
           : !browserOk
             ? 'Fix UI errors reported by headless browser_verify before opening a PR.'
             : 'Inspect independent reviewer findings and Sonar output before opening a PR.',
@@ -517,8 +565,8 @@ export async function runSonarRemediationLane(ctx: LaneRunContext): Promise<Lane
         hookInterceptions: interceptions,
         triage: triageReceipts,
         regressionChecks,
-      },
-    ];
+    };
+    return [remediationTask, ...manualReviewTasks];
   } finally {
     if (createdWorktree && ctx.cleanupWorktrees !== false) {
       removeWorktree('sonar-remediation', taskId, {

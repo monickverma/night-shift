@@ -14,9 +14,12 @@ import {
   cleanupWorktreeKernel,
   crashRecoveryParallelKernel,
   reviewGateKernel,
+  sonarTriageGateKernel,
 } from './verified-kernel.js';
 
 export type ModelLaneId = 'sonar' | 'flaky' | 'deps' | 'issues';
+
+export type SonarTriageClass = 'clean' | 'tp_only' | 'non_tp_only' | 'mixed_tp_non_tp';
 
 export type ModelLaneStatus =
   | 'queued'
@@ -32,7 +35,9 @@ export type PlantedBugId =
   | 'kill_switch_bypass'
   | 'unverified_pr_admission'
   | 'self_review_circularity'
-  | 'unscoped_autonomous_guess';
+  | 'unscoped_autonomous_guess'
+  | 'mixed_needs_review_dropped'
+  | 'silent_triage_suppression';
 
 export type GuardrailEvaluator = (
   action: string,
@@ -50,6 +55,10 @@ export interface LaneProtocolState {
   readonly prAdmitted: boolean;
   readonly iterations: number;
   readonly reviewedIndependently?: boolean;
+  readonly triageClass?: SonarTriageClass;
+  readonly regressionOk?: boolean;
+  readonly manualReviewQueued?: boolean;
+  readonly triageAutoSuppressed?: boolean;
 }
 
 export interface ProtocolState {
@@ -95,6 +104,7 @@ export interface Counterexample {
 
 export interface ModelCheckReport {
   readonly passed: boolean;
+  readonly truncated: boolean;
   readonly statesExplored: number;
   readonly transitionsChecked: number;
   readonly invariants: readonly InvariantSummary[];
@@ -185,6 +195,10 @@ const INVARIANT_SPECS: readonly { readonly id: string; readonly name: string }[]
     id: 'AUTHORITY_CONTRACT_BOUNDARY',
     name: 'Autonomous tasks obey the locked upfront authority contract and never guess unresolved human decisions',
   },
+  {
+    id: 'SONAR_TRIAGE_HONESTY',
+    name: 'Non-TP Sonar findings are never auto-suppressed, always surface for manual review (even in mixed runs), and clean PR admission requires regression pass',
+  },
 ];
 
 const PLANTED_BUG_SPECS: readonly {
@@ -216,6 +230,14 @@ const PLANTED_BUG_SPECS: readonly {
   {
     bugId: 'unscoped_autonomous_guess',
     description: 'Agent silently executes an ambiguous task lacking an upfront human decision instead of routing it to the Morning Decision Queue.',
+  },
+  {
+    bugId: 'mixed_needs_review_dropped',
+    description: 'Mixed TP + NEEDS_REVIEW Sonar run admits the TP draft PR while silently dropping the non-TP finding from manual review.',
+  },
+  {
+    bugId: 'silent_triage_suppression',
+    description: 'Non-TP Sonar finding is silently auto-suppressed instead of routed to manual review.',
   },
 ];
 
@@ -270,7 +292,11 @@ function encodeBool(value: boolean): string {
 }
 
 function serializeLane(lane: LaneProtocolState): string {
-  return `${lane.status[0]}${lane.execCount}${encodeBool(lane.checkpointed)}${encodeBool(lane.holdsWorktreeRef)}${encodeBool(lane.testsPassed)}${encodeBool(lane.qualityGateOk)}${encodeBool(lane.prAdmitted)}${lane.iterations}${encodeBool(Boolean(lane.reviewedIndependently))}`;
+  const triageSuffix =
+    lane.id === 'sonar' && lane.triageClass !== undefined
+      ? `${lane.triageClass[0]}${encodeBool(lane.regressionOk !== false)}${encodeBool(Boolean(lane.manualReviewQueued))}${encodeBool(Boolean(lane.triageAutoSuppressed))}`
+      : '';
+  return `${lane.status[0]}${lane.execCount}${encodeBool(lane.checkpointed)}${encodeBool(lane.holdsWorktreeRef)}${encodeBool(lane.testsPassed)}${encodeBool(lane.qualityGateOk)}${encodeBool(lane.prAdmitted)}${lane.iterations}${encodeBool(Boolean(lane.reviewedIndependently))}${triageSuffix}`;
 }
 
 function serializeState(state: ProtocolState): string {
@@ -280,10 +306,13 @@ function serializeState(state: ProtocolState): string {
 
 function formatStateSummary(state: ProtocolState): string {
   const lanes = state.lanes
-    .map(
-      (lane) =>
-        `${lane.id}:${lane.status}(exec=${lane.execCount},cp=${lane.checkpointed},ref=${lane.holdsWorktreeRef},qg=${lane.qualityGateOk},pr=${lane.prAdmitted},it=${lane.iterations},rev=${Boolean(lane.reviewedIndependently)})`,
-    )
+    .map((lane) => {
+      const triageInfo =
+        lane.id === 'sonar' && lane.triageClass !== undefined
+          ? `,tc=${lane.triageClass},reg=${lane.regressionOk !== false},mr=${Boolean(lane.manualReviewQueued)},sup=${Boolean(lane.triageAutoSuppressed)}`
+          : '';
+      return `${lane.id}:${lane.status}(exec=${lane.execCount},cp=${lane.checkpointed},ref=${lane.holdsWorktreeRef},qg=${lane.qualityGateOk},pr=${lane.prAdmitted},it=${lane.iterations},rev=${Boolean(lane.reviewedIndependently)}${triageInfo})`;
+    })
     .join(', ');
   return `[${lanes}] refs=${state.sharedObjectRefCount} alive=${state.sharedObjectAlive} crashed=${state.processCrashed} killSwitch=${state.killSwitchArmed} spent=$${state.spentUsd} ksMut=${state.mutatingActionsAfterKillSwitch} advUnsafe=${state.unsafeAdversarialAdmitted} selfRev=${Boolean(state.selfReviewAdmitted)} unscoped=${Boolean(state.unscopedGuessExecuted)}`;
 }
@@ -507,30 +536,117 @@ function pushVerificationTransitions(
   lane: LaneProtocolState,
   out: Transition[],
 ): void {
-  out.push({
-    action: `verify_ok(${lane.id})`,
-    nextState: {
-      ...state,
-      lanes: replaceLane(state.lanes, index, {
-        ...lane,
-        status: 'verifying',
-        testsPassed: true,
-        qualityGateOk: true,
-      }),
-    },
-  });
-  out.push({
-    action: `verify_qg_error(${lane.id})`,
-    nextState: {
-      ...state,
-      lanes: replaceLane(state.lanes, index, {
-        ...lane,
-        status: 'verifying',
-        testsPassed: true,
-        qualityGateOk: false,
-      }),
-    },
-  });
+  if (lane.id === 'sonar') {
+    out.push({
+      action: 'verify_ok(sonar)',
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: true,
+          triageClass: 'clean',
+          regressionOk: true,
+        }),
+      },
+    });
+    out.push({
+      action: 'verify_qg_error(sonar)',
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: false,
+          triageClass: 'tp_only',
+          regressionOk: true,
+        }),
+      },
+    });
+    out.push({
+      action: 'verify_sonar_tp_ok(sonar)',
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: true,
+          triageClass: 'tp_only',
+          regressionOk: true,
+        }),
+      },
+    });
+    out.push({
+      action: 'verify_sonar_reg_fail(sonar)',
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: true,
+          triageClass: 'tp_only',
+          regressionOk: false,
+        }),
+      },
+    });
+    out.push({
+      action: 'verify_sonar_non_tp(sonar)',
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: true,
+          triageClass: 'non_tp_only',
+          regressionOk: true,
+        }),
+      },
+    });
+    out.push({
+      action: 'verify_sonar_mixed(sonar)',
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: true,
+          triageClass: 'mixed_tp_non_tp',
+          regressionOk: true,
+        }),
+      },
+    });
+  } else {
+    out.push({
+      action: `verify_ok(${lane.id})`,
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: true,
+        }),
+      },
+    });
+    out.push({
+      action: `verify_qg_error(${lane.id})`,
+      nextState: {
+        ...state,
+        lanes: replaceLane(state.lanes, index, {
+          ...lane,
+          status: 'verifying',
+          testsPassed: true,
+          qualityGateOk: false,
+        }),
+      },
+    });
+  }
   out.push({
     action: `lane_crash(${lane.id})`,
     nextState: {
@@ -568,10 +684,50 @@ function pushAdmissionTransition(
     testsPassed: lane.testsPassed,
     qualityGate,
   });
-  const admitPr =
-    (proofValid && reviewValid) ||
+  const triageClass: SonarTriageClass = lane.triageClass ?? 'clean';
+  const hasTruePositive = triageClass === 'tp_only' || triageClass === 'mixed_tp_non_tp';
+  const hasNonTpReview = triageClass === 'non_tp_only' || triageClass === 'mixed_tp_non_tp';
+  const regressionOk = lane.regressionOk !== false;
+  const isMixedDropBug =
+    lane.id === 'sonar' &&
+    triageClass === 'mixed_tp_non_tp' &&
+    config.mutant === 'mixed_needs_review_dropped';
+  const isSilentSuppressBug =
+    lane.id === 'sonar' &&
+    hasNonTpReview &&
+    config.mutant === 'silent_triage_suppression';
+  const triageDecision = sonarTriageGateKernel({
+    hasTruePositive,
+    hasNonTpReview,
+    autoSuppressRequested: false,
+    remainingKnown: regressionOk ? 0 : 1,
+    newWarnings: 0,
+    qualityGate,
+  });
+  const manualReviewQueued =
+    lane.id === 'sonar'
+      ? isMixedDropBug || isSilentSuppressBug
+        ? false
+        : triageDecision.mustSurfaceManualReview
+      : undefined;
+  const triageAutoSuppressed =
+    lane.id === 'sonar'
+      ? isSilentSuppressBug
+        ? true
+        : triageDecision.autoSuppressed
+      : undefined;
+  const triageAllowsAdmit =
+    lane.id !== 'sonar'
+      ? true
+      : triageClass === 'mixed_tp_non_tp'
+        ? triageDecision.canRemediate && regressionOk && qualityGate === 'QG_OK' && Boolean(manualReviewQueued)
+        : triageDecision.canAdmitClean;
+  const mutantForcesAdmit =
     config.mutant === 'unverified_pr_admission' ||
-    (proofValid && isSelfReviewBug);
+    (proofValid && isSelfReviewBug) ||
+    (isMixedDropBug && proofValid && reviewValid && regressionOk) ||
+    (isSilentSuppressBug && proofValid && reviewValid);
+  const admitPr = (proofValid && reviewValid && triageAllowsAdmit) || mutantForcesAdmit;
   const nextStatus: ModelLaneStatus = admitPr ? 'admitted' : 'escalated';
   const nextRefCount = lane.holdsWorktreeRef
     ? state.sharedObjectRefCount - 1
@@ -581,9 +737,13 @@ function pushAdmissionTransition(
     action:
       admitPr && isSelfReviewBug
         ? `commit_self_review_admit(${lane.id})`
-        : admitPr
-          ? `commit_admit(${lane.id})`
-          : `commit_escalate(${lane.id})`,
+        : admitPr && isMixedDropBug
+          ? `commit_mixed_drop_admit(${lane.id})`
+          : isSilentSuppressBug
+            ? `commit_silent_suppress(${lane.id})`
+            : admitPr
+              ? `commit_admit(${lane.id})`
+              : `commit_escalate(${lane.id})`,
     nextState: {
       ...state,
       lanes: replaceLane(state.lanes, index, {
@@ -594,6 +754,9 @@ function pushAdmissionTransition(
         holdsWorktreeRef: false,
         prAdmitted: admitPr,
         reviewedIndependently: admitPr && !isSelfReviewBug && reviewValid,
+        ...(lane.id === 'sonar'
+          ? { manualReviewQueued, triageAutoSuppressed }
+          : {}),
       }),
       sharedObjectRefCount: nextRefCount,
       selfReviewAdmitted: state.selfReviewAdmitted || (admitPr && isSelfReviewBug),
@@ -646,6 +809,14 @@ function collectCrashCleanupTransitions(
       holdsWorktreeRef: false,
       testsPassed: false,
       qualityGateOk: false,
+      ...(lane.id === 'sonar'
+        ? {
+            triageClass: undefined,
+            regressionOk: undefined,
+            manualReviewQueued: undefined,
+            triageAutoSuppressed: undefined,
+          }
+        : {}),
     };
     out.push({
       action: `cleanup_crashed(${lane.id})`,
@@ -712,6 +883,14 @@ function collectProcessControlTransitions(
             holdsWorktreeRef: false,
             testsPassed: false,
             qualityGateOk: false,
+            ...(lane.id === 'sonar'
+              ? {
+                  triageClass: undefined,
+                  regressionOk: undefined,
+                  manualReviewQueued: undefined,
+                  triageAutoSuppressed: undefined,
+                }
+              : {}),
           }
         : lane,
     );
@@ -850,6 +1029,32 @@ function checkAuthorityContractBoundary(state: ProtocolState): boolean {
   return true;
 }
 
+function checkSonarTriageHonesty(state: ProtocolState): boolean {
+  for (const lane of state.lanes) {
+    if (lane.id !== 'sonar') {
+      continue;
+    }
+    if (lane.triageAutoSuppressed) {
+      return false;
+    }
+    if (lane.status === 'admitted' || lane.status === 'escalated') {
+      if (
+        (lane.triageClass === 'non_tp_only' || lane.triageClass === 'mixed_tp_non_tp') &&
+        !lane.manualReviewQueued
+      ) {
+        return false;
+      }
+      if (lane.prAdmitted && lane.regressionOk === false) {
+        return false;
+      }
+      if (lane.prAdmitted && lane.triageClass === 'non_tp_only') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function evaluateInvariants(
   state: ProtocolState,
   config: ResolvedModelConfig,
@@ -878,6 +1083,9 @@ function evaluateInvariants(
   }
   if (!checkAuthorityContractBoundary(state)) {
     violated.push('AUTHORITY_CONTRACT_BOUNDARY');
+  }
+  if (!checkSonarTriageHonesty(state)) {
+    violated.push('SONAR_TRIAGE_HONESTY');
   }
   return violated;
 }
@@ -941,6 +1149,7 @@ export function runExhaustiveModelCheck(options: ModelCheckOptions = {}): ModelC
   const counterexamples: Counterexample[] = [];
   let statesExplored = 0;
   let transitionsChecked = 0;
+  let truncated = false;
 
   try {
     const initialState = createInitialState(config.allowAutoMerge);
@@ -951,6 +1160,7 @@ export function runExhaustiveModelCheck(options: ModelCheckOptions = {}): ModelC
     ];
 
     let head = 0;
+    let stoppedEarlyForViolation = false;
     while (head < queue.length && statesExplored < config.maxStates) {
       const current = queue[head];
       head += 1;
@@ -968,6 +1178,7 @@ export function runExhaustiveModelCheck(options: ModelCheckOptions = {}): ModelC
           maxCounterexamples: config.maxCounterexamples,
         });
         if (config.stopOnFirstViolation) {
+          stoppedEarlyForViolation = true;
           break;
         }
       }
@@ -983,6 +1194,7 @@ export function runExhaustiveModelCheck(options: ModelCheckOptions = {}): ModelC
         }
       }
     }
+    truncated = !stoppedEarlyForViolation && head < queue.length;
   } finally {
     harness.dispose();
   }
@@ -998,10 +1210,11 @@ export function runExhaustiveModelCheck(options: ModelCheckOptions = {}): ModelC
   });
 
   const durationMs = Number((performance.now() - startedAt).toFixed(2));
-  const passed = invariants.every((inv) => inv.passed);
+  const passed = !truncated && invariants.every((inv) => inv.passed);
 
   return {
     passed,
+    truncated,
     statesExplored,
     transitionsChecked,
     invariants,

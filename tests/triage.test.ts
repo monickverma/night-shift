@@ -1,9 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { SonarIssue } from '../src/sonar/client.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ShiftLogger } from '../src/logging/shift-logger.js';
+import { buildMorningDecisions } from '../src/report/morning-decisions.js';
+import { SonarClient, type SonarIssue } from '../src/sonar/client.js';
 import { buildRegressionCheck, triageIssues } from '../src/sonar/triage.js';
+import type { ShiftState } from '../src/types.js';
+import { runSonarRemediationLane } from '../src/workflows/lanes/sonar-remediation.js';
 
 const tempDirs: string[] = [];
 
@@ -97,6 +101,86 @@ describe('AST Sonar triage and regression checks', () => {
     ).toBe(false);
     expect(
       buildRegressionCheck({ round: 2, beforeCount: 3, afterCount: 0, newWarnings: 0, source: 'local-analyzer' }).passed,
+    ).toBe(true);
+  });
+
+  it('routes mixed TP + NEEDS_REVIEW findings to manual review and Morning Decisions without duplicates', async () => {
+    const repoTmp = makeRoot({});
+    const targetDir = makeRoot({
+      'src/auth.ts': [
+        'import crypto from "node:crypto";',
+        'export function hash(pw: string) { return crypto.createHash(\'md5\').update(pw).digest(\'hex\'); }',
+        'export function evaluate(expression: string) { return eval(expression); }',
+        'export function eq(expected: string, token: unknown) { return expected == token; }',
+        'export const note = 1; // TODO: inspect unknown rule',
+      ].join('\n'),
+    });
+
+    const mockClient = new SonarClient({
+      hostUrl: 'https://sonarcloud.io',
+      projectKey: 'demo',
+      organization: 'demo',
+      requireQualityGateOk: true,
+    });
+    vi.spyOn(mockClient, 'fetchIssues').mockResolvedValue([
+      issue({ key: 'src/auth.ts:2:S4790', rule: 'typescript:S4790', type: 'VULNERABILITY', component: 'src/auth.ts', line: 2 }),
+      issue({ key: 'src/auth.ts:3:S1523', rule: 'typescript:S1523', type: 'SECURITY_HOTSPOT', component: 'src/auth.ts', line: 3 }),
+      issue({ key: 'src/auth.ts:4:S1440', rule: 'typescript:S1440', type: 'CODE_SMELL', component: 'src/auth.ts', line: 4 }),
+      issue({ key: 'src/auth.ts:5:S1135', rule: 'typescript:S1135', severity: 'INFO', type: 'CODE_SMELL', component: 'src/auth.ts', line: 5 }),
+    ]);
+
+    const results = await runSonarRemediationLane({
+      shiftId: 'shift-mixed-triage',
+      mode: 'demo',
+      targetDir,
+      repoRoot: repoTmp,
+      worktreeRoot: path.join(repoTmp, '.nightshift', 'worktrees'),
+      checkpointDir: path.join(repoTmp, '.omega', 'checkpoints'),
+      logger: new ShiftLogger(path.join(repoTmp, 'shift.log')),
+      sonarClient: mockClient,
+      tirionCommand: 'tirion',
+      timeoutMs: 15_000,
+      maxIterationsPerTask: 3,
+    });
+    vi.restoreAllMocks();
+
+    const rem = results.find((r) => r.prDraft);
+    const manual = results.filter((r) => r.status === 'needs_human');
+    expect(rem).toBeDefined();
+    expect(rem?.status).toBe('passed');
+    expect(rem?.summary).toContain('manual review');
+    expect(manual).toHaveLength(1);
+    expect(manual[0].triage?.[0]?.verdict).toBe('NEEDS_REVIEW');
+
+    const now = new Date().toISOString();
+    const state: ShiftState = {
+      shiftId: 'shift-mixed-triage',
+      mode: 'demo',
+      startedAt: now,
+      updatedAt: now,
+      status: 'completed',
+      completedSteps: ['lane-sonar'],
+      skippedOnResumeSteps: [],
+      tasks: results,
+      hookInterceptions: [],
+      crashRecoveryEvents: [],
+      sonarBefore: { bugs: 0, vulnerabilities: 1, securityHotspots: 1, codeSmells: 2, coveragePercent: 86, qualityGate: 'ERROR' },
+      sonarAfter: { bugs: 0, vulnerabilities: 0, securityHotspots: 0, codeSmells: 1, coveragePercent: 86, qualityGate: 'OK' },
+      totalCostUsd: 0.14,
+      budgetUsd: 10,
+      estimatedDevHoursSaved: 1,
+      killSwitchActive: false,
+    };
+    const decisions = buildMorningDecisions(state, repoTmp);
+    const s1135Decisions = decisions.filter(
+      (d) => d.priority === 'high' && (d.question.includes('S1135') || d.context.includes('S1135')),
+    );
+    expect(s1135Decisions).toHaveLength(1);
+
+    // Defense-in-depth: even if only the passed task carrying mixed triage is present, Morning Decisions still surfaces it.
+    const passedOnlyDecisions = buildMorningDecisions({ ...state, tasks: [rem!] }, repoTmp);
+    expect(
+      passedOnlyDecisions.some((d) => d.priority === 'high' && d.question.includes('S1135')),
     ).toBe(true);
   });
 });

@@ -216,15 +216,15 @@ describe('Columbia Fleet Dashboard HTTP + SSE server', () => {
       expect(stateJson.formalVerification?.modelCheckPassed).toBe(true);
       expect(stateJson.formalVerification?.statesExplored).toBeGreaterThan(0);
       expect(stateJson.formalVerification?.counterexamplesCount).toBe(0);
-      expect(stateJson.formalVerification?.plantedBugsCaught).toBe(6);
-      expect(stateJson.formalVerification?.plantedBugsTotal).toBe(6);
+      expect(stateJson.formalVerification?.plantedBugsCaught).toBe(8);
+      expect(stateJson.formalVerification?.plantedBugsTotal).toBe(8);
 
       const proofsRes = await fetch(`${handle.url}/api/proofs`);
       expect(proofsRes.status).toBe(200);
       const proofsJson = (await proofsRes.json()) as FormalVerificationSummary;
       expect(proofsJson.modelCheckPassed).toBe(true);
       expect(proofsJson.statesExplored).toBeGreaterThanOrEqual(15_000);
-      expect(proofsJson.plantedBugsCaught).toBe(6);
+      expect(proofsJson.plantedBugsCaught).toBe(8);
 
       const toggleRes = await fetch(`${handle.url}/api/kill-switch`, { method: 'POST' });
       expect(toggleRes.status).toBe(200);

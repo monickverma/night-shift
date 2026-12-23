@@ -8,14 +8,15 @@ import {
 } from '../src/verification/model-checker.js';
 
 describe('exhaustive BFS state-space model checker', () => {
-  it('verifies all 8 Night Shift protocol invariants with 0 counterexamples over >= 500 states', () => {
+  it('verifies all 9 Night Shift protocol invariants with 0 counterexamples and no truncation', () => {
     const report = runExhaustiveModelCheck();
 
     expect(report.passed).toBe(true);
+    expect(report.truncated).toBe(false);
     expect(report.statesExplored).toBeGreaterThanOrEqual(500);
     expect(report.transitionsChecked).toBeGreaterThan(report.statesExplored);
     expect(report.counterexamples).toHaveLength(0);
-    expect(report.invariants).toHaveLength(8);
+    expect(report.invariants).toHaveLength(9);
     expect(report.durationMs).toBeGreaterThanOrEqual(0);
 
     for (const inv of report.invariants) {
@@ -24,11 +25,11 @@ describe('exhaustive BFS state-space model checker', () => {
     }
   });
 
-  it('catches all 6/6 planted protocol bugs with minimal counterexample traces', () => {
+  it('catches all 8/8 planted protocol bugs with minimal counterexample traces', () => {
     const audit = verifyPlantedBugDetection();
 
     expect(audit.allCaught).toBe(true);
-    expect(audit.results).toHaveLength(6);
+    expect(audit.results).toHaveLength(8);
 
     const byId = new Map(audit.results.map((r) => [r.bugId, r]));
 
@@ -71,6 +72,27 @@ describe('exhaustive BFS state-space model checker', () => {
     expect(unscopedGuess?.caught).toBe(true);
     expect(unscopedGuess?.statesBeforeCounterexample).toBeGreaterThan(0);
     expect(unscopedGuess?.trace).toEqual(['guess_ambiguous(issues)']);
+
+    const mixedDropped = byId.get('mixed_needs_review_dropped');
+    expect(mixedDropped?.caught).toBe(true);
+    expect(mixedDropped?.statesBeforeCounterexample).toBeGreaterThan(0);
+    expect(mixedDropped?.trace).toEqual([
+      'start(sonar)',
+      'verify_sonar_mixed(sonar)',
+      'commit_mixed_drop_admit(sonar)',
+    ]);
+
+    const silentSuppress = byId.get('silent_triage_suppression');
+    expect(silentSuppress?.caught).toBe(true);
+    expect(silentSuppress?.statesBeforeCounterexample).toBeGreaterThan(0);
+    expect(silentSuppress?.trace).toContain('commit_silent_suppress(sonar)');
+  });
+
+  it('fails closed with truncated=true when maxStates stops BFS before exhausting reachable states', () => {
+    const report = runExhaustiveModelCheck({ maxStates: 50 });
+    expect(report.truncated).toBe(true);
+    expect(report.passed).toBe(false);
+    expect(report.statesExplored).toBe(50);
   });
 
   it('catches an adversarial guardrail bypass when guardrail evaluator allows a forbidden command', () => {

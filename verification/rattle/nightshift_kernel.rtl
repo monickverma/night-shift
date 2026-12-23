@@ -8,6 +8,7 @@
 //   - src/config.ts & orchestrator  (Theorem 6: Budget & Iteration Termination)
 //   - src/workflows/review-loop.ts  (Theorem 7: Independent Multi-Agent Review Non-Circularity)
 //   - src/workflows/authority-contract.ts (Theorem 8: Pre-Shift Authority Contract & Morning Queue Routing)
+//   - src/sonar/triage.ts & sonar-remediation.ts (Theorem 9: Sonar Triage & Regression Gate Honesty)
 
 #![targets("x86_64-linux")]
 
@@ -320,7 +321,8 @@ pub struct ReviewGateInput {
 pub fn admit_after_independent_review(inp: ReviewGateInput) -> bool
     ensures non_circular_review {
         result ≡ true
-        → inp.verdict ≡ types.Approved
+        → (inp.builder_id ≡ inp.reviewer_id → ⊥)
+          × inp.verdict ≡ types.Approved
           × 1 ≤ inp.review_round
           × inp.review_round ≤ inp.max_review_rounds
           × inp.tests_passed ≡ true
@@ -391,5 +393,79 @@ pub fn evaluate_authority_dispatch(inp: AuthorityDispatchInput) -> AuthorityDisp
     AuthorityDispatchDecision {
         executed_autonomously: can_run,
         routed_to_morning_queue: needs_morning,
+    }
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct SonarTriageGateInput {
+    pub has_true_positive: bool,
+    pub has_non_tp_review: bool,
+    pub auto_suppress_requested: bool,
+    pub remaining_known: u64,
+    pub new_warnings: u64,
+    pub quality_gate: QualityGate,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub struct SonarTriageGateDecision {
+    pub can_remediate: bool,
+    pub can_admit_clean: bool,
+    pub must_surface_manual_review: bool,
+    pub auto_suppressed: bool,
+}
+
+/// Evaluates Night Shift's Sonar triage & regression policy (`src/sonar/triage.ts` and
+/// `src/workflows/lanes/sonar-remediation.ts`).
+/// Enforces Theorem 9 (Sonar Triage & Regression Gate Honesty): non-TP findings are never
+/// auto-suppressed and always route to manual review; illegal suppression requests block both
+/// remediation and clean admission; clean admission requires zero remaining known issues, zero
+/// new warnings, QG_OK, and no non-TP findings.
+#[total]
+pub fn evaluate_sonar_triage_gate(inp: SonarTriageGateInput) -> SonarTriageGateDecision
+    ensures non_tp_never_suppressed {
+        inp.has_non_tp_review ≡ true
+        → result.must_surface_manual_review ≡ true
+          × result.auto_suppressed ≡ false
+          × result.can_admit_clean ≡ false
+    }
+    ensures clean_admission_soundness {
+        result.can_admit_clean ≡ true
+        → inp.remaining_known ≡ 0
+          × inp.new_warnings ≡ 0
+          × inp.quality_gate ≡ types.Ok
+          × inp.has_non_tp_review ≡ false
+          × inp.auto_suppress_requested ≡ false
+    }
+    ensures auto_suppress_refused {
+        inp.auto_suppress_requested ≡ true
+        → result.can_remediate ≡ false
+          × result.can_admit_clean ≡ false
+          × result.must_surface_manual_review ≡ true
+          × result.auto_suppressed ≡ false
+    }
+    ensures remediate_requires_tp {
+        result.can_remediate ≡ true
+        → inp.has_true_positive ≡ true
+          × inp.auto_suppress_requested ≡ false
+    }
+{
+    let qg_ok = match inp.quality_gate {
+        QualityGate::Ok => true,
+        QualityGate::Warn => false,
+        QualityGate::Error => false,
+    };
+    let can_remediate = inp.has_true_positive && !inp.auto_suppress_requested;
+    let can_admit_clean =
+        inp.remaining_known == 0
+        && inp.new_warnings == 0
+        && qg_ok
+        && !inp.has_non_tp_review
+        && !inp.auto_suppress_requested;
+    let must_surface_manual_review = inp.has_non_tp_review || inp.auto_suppress_requested;
+    SonarTriageGateDecision {
+        can_remediate,
+        can_admit_clean,
+        must_surface_manual_review,
+        auto_suppressed: false,
     }
 }

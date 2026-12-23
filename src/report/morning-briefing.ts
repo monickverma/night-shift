@@ -13,6 +13,7 @@ import type {
   ShiftState,
 } from '../types.js';
 import { buildLedger } from './ledger.js';
+import { EXPECTED_ANTT_THEOREMS } from '../verification/verified-kernel.js';
 
 export interface MorningBriefingArtifacts {
   readonly htmlPath: string;
@@ -358,11 +359,11 @@ function renderHooksHtml(interceptions: readonly HookInterception[]): string {
 }
 
 function formatAnTTProgress(fv: FormalVerificationSummary): string {
+  const denom = Math.max(EXPECTED_ANTT_THEOREMS, fv.anttTheoremsProved);
   if (fv.anttProofStatus === 'verified') {
-    const denom = Math.max(6, fv.anttTheoremsProved);
     return `${fv.anttTheoremsProved}/${denom} proved`;
   }
-  return `Pending (${fv.anttTheoremsProved}/6 proved)`;
+  return `Pending (${fv.anttTheoremsProved}/${denom} proved)`;
 }
 
 function renderAuthorityContractHtml(contract?: AuthorityContract): string {

@@ -162,11 +162,12 @@ function runVerifyProofsCommand(): void {
   console.log('\n[VERIFY-PROOFS] Night Shift Formal Mathematical Verification');
   console.log('------------------------------------------------------------');
   console.log(
-    `  Exhaustive BFS Model Check : ${modelReport.passed ? 'PASS' : 'FAIL'} ` +
+    `  Exhaustive BFS Model Check : ${modelReport.passed ? 'PASS' : modelReport.truncated ? 'TRUNCATED' : 'FAIL'} ` +
       `(${modelReport.statesExplored.toLocaleString('en-US')} states, ` +
       `${modelReport.transitionsChecked.toLocaleString('en-US')} transitions, ` +
       `${invariantsPassed}/${modelReport.invariants.length} invariants, ` +
-      `${modelReport.counterexamples.length} counterexamples, ${modelReport.durationMs}ms)`,
+      `${modelReport.counterexamples.length} counterexamples, ` +
+      `truncated=${modelReport.truncated}, ${modelReport.durationMs}ms)`,
   );
   for (const inv of modelReport.invariants) {
     console.log(`    - [${inv.passed ? 'OK' : 'FAIL'}] ${inv.id} (violations=${inv.violations})`);
@@ -194,11 +195,13 @@ function runVerifyProofsCommand(): void {
     console.log('  Anthropic Rattle + AnTT    : PENDING (verification/rattle/proof-receipt.json not yet present)');
   }
 
+  const triageCheck = conformance.runtimeTriageCheck ?? { checked: 0, mismatches: 0 };
   console.log(
     `  Proof-to-Runtime Witness   : ${conformance.valid ? 'VERIFIED' : 'INVALID'} ` +
       `(${conformance.counts.total.toLocaleString('en-US')} tuples, ` +
       `mismatches=${conformance.mismatches}, ` +
-      `liveHookCheck=${conformance.runtimeHookCheck.checked - conformance.runtimeHookCheck.mismatches}/${conformance.counts.guardrail})`,
+      `liveHookCheck=${conformance.runtimeHookCheck.checked - conformance.runtimeHookCheck.mismatches}/${conformance.counts.guardrail}, ` +
+      `liveTriageCheck=${triageCheck.checked - triageCheck.mismatches}/${triageCheck.checked})`,
   );
   if (conformance.liveAnTT) {
     const check = conformance.liveAnTT;
@@ -208,7 +211,8 @@ function runVerifyProofsCommand(): void {
     `    - guardrail=${conformance.counts.guardrail} cleanup=${conformance.counts.cleanup} ` +
       `crashSeq=${conformance.counts.crashRecovery} crashPar=${conformance.counts.crashRecoveryParallel} ` +
       `admission=${conformance.counts.admission} budget=${conformance.counts.budget} ` +
-      `reviewGate=${conformance.counts.reviewGate} authority=${conformance.counts.authorityDispatch}`,
+      `reviewGate=${conformance.counts.reviewGate} authority=${conformance.counts.authorityDispatch} ` +
+      `sonarTriage=${conformance.counts.sonarTriage}`,
   );
   console.log(
     `    - SHA-256 theorems=${conformance.bindings.theoremsSha256.slice(0, 12)}... ` +
@@ -221,7 +225,11 @@ function runVerifyProofsCommand(): void {
 
   const failures: string[] = [];
   if (!modelReport.passed) {
-    failures.push(`Exhaustive model check failed with ${modelReport.counterexamples.length} counterexample(s).`);
+    failures.push(
+      modelReport.truncated
+        ? `Exhaustive model check truncated at maxStates (${modelReport.statesExplored} explored).`
+        : `Exhaustive model check failed with ${modelReport.counterexamples.length} counterexample(s).`,
+    );
   }
   if (!plantedReport.allCaught) {
     failures.push(`Planted-bug audit escaped (${plantedCaught}/${plantedReport.results.length} caught).`);

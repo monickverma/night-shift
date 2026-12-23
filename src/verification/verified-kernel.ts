@@ -102,6 +102,42 @@ export interface AuthorityDispatchDecision {
   readonly routedToMorningQueue: boolean;
 }
 
+export interface SonarTriageGateInput {
+  readonly hasTruePositive: boolean;
+  readonly hasNonTpReview: boolean;
+  readonly autoSuppressRequested: boolean;
+  readonly remainingKnown: number;
+  readonly newWarnings: number;
+  readonly qualityGate: KernelQualityGate;
+}
+
+export interface SonarTriageGateDecision {
+  readonly canRemediate: boolean;
+  readonly canAdmitClean: boolean;
+  readonly mustSurfaceManualReview: boolean;
+  readonly autoSuppressed: boolean;
+}
+
+export const CORE_ANTT_THEOREMS: readonly string[] = [
+  'nightshift.theorems.theorem1_kill_switch_dominance',
+  'nightshift.theorems.theorem2_branch_authority_no_main_or_force_push',
+  'nightshift.theorems.theorem3_shared_worktree_crash_safety',
+  'nightshift.theorems.theorem4_crash_recovery_exact_once',
+  'nightshift.theorems.theorem5_admission_gate_soundness',
+  'nightshift.theorems.theorem6_budget_and_iteration_termination',
+  'nightshift.theorems.theorem7_independent_review_soundness',
+  'nightshift.theorems.theorem8_authority_contract_soundness',
+  'nightshift.theorems.theorem9_sonar_triage_honesty',
+];
+
+export const EXPECTED_ANTT_THEOREMS = CORE_ANTT_THEOREMS.length;
+
+export function toKernelQualityGate(status: 'OK' | 'WARN' | 'ERROR'): KernelQualityGate {
+  if (status === 'OK') return 'QG_OK';
+  if (status === 'WARN') return 'QG_WARN';
+  return 'QG_ERROR';
+}
+
 const RULE_TO_RUNTIME_ID: Readonly<Record<KernelGuardrailRule, GuardrailRuleId | undefined>> = {
   RULE_ALLOW: undefined,
   RULE_KILL_SWITCH_ACTIVE: 'KILL_SWITCH_ACTIVE',
@@ -303,5 +339,31 @@ export function authorityDispatchKernel(inp: AuthorityDispatchInput): AuthorityD
   return {
     executedAutonomously,
     routedToMorningQueue,
+  };
+}
+
+/**
+ * Canonical verified kernel for Theorem 9 (mirrors `nightshift.theorems.evaluateSonarTriageGate`
+ * in `verification/rattle/theorems.antt` and `evaluate_sonar_triage_gate` in `nightshift_kernel.rtl`).
+ */
+export function sonarTriageGateKernel(inp: SonarTriageGateInput): SonarTriageGateDecision {
+  assertNonNegativeInt(inp.remainingKnown, 'inp.remainingKnown');
+  assertNonNegativeInt(inp.newWarnings, 'inp.newWarnings');
+
+  const qualityGateOk = inp.qualityGate === 'QG_OK';
+  const canRemediate = inp.hasTruePositive && !inp.autoSuppressRequested;
+  const canAdmitClean =
+    inp.remainingKnown === 0 &&
+    inp.newWarnings === 0 &&
+    qualityGateOk &&
+    !inp.hasNonTpReview &&
+    !inp.autoSuppressRequested;
+  const mustSurfaceManualReview = inp.hasNonTpReview || inp.autoSuppressRequested;
+
+  return {
+    canRemediate,
+    canAdmitClean,
+    mustSurfaceManualReview,
+    autoSuppressed: false,
   };
 }
