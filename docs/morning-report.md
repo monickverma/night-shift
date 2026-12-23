@@ -16,3 +16,7 @@ Both messages were delivered automatically when shift `shift-overnight-c15-my0db
 ## Gmail digest
 
 ![The Night Shift live digest in Gmail with the recipient address cropped out](screenshots/gmail-digest.jpeg)
+
+### Full email digest
+
+![Full live Night Shift email digest showing the SonarQube results, all five escalations, and formal verification](screenshots/gmail-digest-full.png)
