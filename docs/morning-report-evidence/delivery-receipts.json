@@ -1,0 +1,32 @@
+{
+  "shiftId": "shift-overnight-c15-my0dbg4t",
+  "attemptedAt": "2026-12-23T16:59:47.491Z",
+  "dryRun": false,
+  "results": [
+    {
+      "channel": "slack",
+      "status": "skipped",
+      "provider": "webhook",
+      "httpStatus": null,
+      "deliveredAt": "2026-12-23T16:59:45.618Z",
+      "detail": "Skipped: set NIGHTSHIFT_SLACK_WEBHOOK_URL to enable Slack delivery."
+    },
+    {
+      "channel": "discord",
+      "status": "sent",
+      "provider": "webhook",
+      "httpStatus": 204,
+      "deliveredAt": "2026-12-23T16:59:45.620Z",
+      "detail": "Delivered Discord embed report (HTTP 204)."
+    },
+    {
+      "channel": "email",
+      "status": "sent",
+      "provider": "resend",
+      "httpStatus": 200,
+      "deliveredAt": "2026-12-23T16:59:46.723Z",
+      "detail": "Delivered email via Resend to 1 recipient(s)."
+    }
+  ],
+  "allSucceeded": true
+}
