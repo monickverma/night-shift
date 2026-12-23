@@ -121,7 +121,7 @@
     flex-wrap: wrap;
     gap: 4px;
   }
-  button.tab {
+  .tab {
     appearance: none;
     background: transparent;
     border: 1px solid transparent;
@@ -134,13 +134,14 @@
     cursor: pointer;
     transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
   }
-  button.tab:hover { background: var(--surface); color: var(--ink); }
-  button.tab.active {
+  a.tab, a.btn-util { text-decoration: none; }
+  .tab:hover { background: var(--surface); color: var(--ink); }
+  .tab.active {
     background: var(--surface-raised);
     color: var(--ink);
     border-color: var(--line-strong);
   }
-  button.tab.theorem.active {
+  .tab.theorem.active {
     background: var(--signal-tint);
     border-color: var(--signal-line);
     color: var(--signal);
@@ -610,7 +611,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .flow-dash { animation: none; stroke-dasharray: none; }
-    .topo-node, button.tab, button.btn-util, button.item, button.seq-step, button.ctrl { transition: none; }
+    .topo-node, .tab, button.btn-util, button.item, button.seq-step, button.ctrl { transition: none; }
   }
 
   .share-hero {
@@ -695,7 +696,7 @@
       <button class="tab" data-go="pillar1" type="button">Day 90 loop</button>
       <button class="tab" data-go="pillar2" type="button">Control plane</button>
       <button class="tab" data-go="pillar3" type="button">BFS checker</button>
-      <button class="tab theorem" data-go="pillar4" type="button">AnTT and Theorem 9</button>
+      <a class="tab theorem" data-go="pillar4" href="#theorem-9">AnTT and Theorem 9</a>
       <button class="tab" data-go="synthv2" type="button">SYNTH-V2</button>
       <button class="tab" data-go="evidence" type="button">Evidence</button>
     </nav>
@@ -715,6 +716,7 @@
         <button class="btn-primary" data-go="pillar4" type="button">Open Theorem 9</button>
         <button class="btn-util" data-go="pillar3" type="button">Interactive BFS checker</button>
         <button class="btn-util" data-go="overview" type="button">Jump to topology</button>
+        <a class="btn-util" href="night-shift-full-submission.mp4">Watch the hackathon demo</a>
       </div>
       <div class="share-meta">1080×1920 at 30 fps (19.6 MB sibling MP4). Verified baseline: 37,312 states, 9/9 invariants, 8/8 planted bugs, 2,184 equations.</div>
     </div>
@@ -1112,10 +1114,16 @@
   };
   let currentView = 'overview';
   const historyStack = ['overview'];
+  const theoremHash = '#theorem-9';
 
   function go(view, push = true) {
     if (!ORDER.includes(view)) return;
     currentView = view;
+    if (view === 'pillar4' && location.hash !== theoremHash) {
+      history.replaceState(history.state, '', theoremHash);
+    } else if (view !== 'pillar4' && location.hash === theoremHash) {
+      history.replaceState(history.state, '', location.pathname + location.search);
+    }
     if (push) {
       if (historyStack[historyStack.length - 1] !== view) historyStack.push(view);
       if (historyStack.length > 12) historyStack.shift();
@@ -1149,6 +1157,7 @@
   document.addEventListener('click', (e) => {
     const t = e.target.closest('[data-go]');
     if (t) {
+      if (t.tagName === 'A' && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
       e.preventDefault();
       go(t.dataset.go);
     }
@@ -1387,6 +1396,18 @@
   renderBFS();
   evalT9();
   renderSV();
+
+  function openLinkedTheorem() {
+    if (location.hash === theoremHash) {
+      go('pillar4');
+      document.getElementById('view-pillar4').scrollIntoView();
+    } else if (currentView === 'pillar4') {
+      stepBack();
+    }
+  }
+
+  window.addEventListener('hashchange', openLinkedTheorem);
+  openLinkedTheorem();
 })();
 </script>
 </body>
